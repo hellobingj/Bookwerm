@@ -24,6 +24,7 @@ function buildDemoSeed() {
     version: 4,
     settings: {
       familyName: 'Our Family',
+      childName: process.env.CHILD_NAME?.trim() || 'Liam',
       defaultBranch: 'main',
       autoSyncMinutes: Number(process.env.SYNC_INTERVAL_MINUTES ?? 30),
       autoScoutMonthly: true,
@@ -143,6 +144,9 @@ function ensureMigrations() {
     state.bookLog = buildStarterBookLog();
   }
   if (!state.settings) state.settings = {};
+  if (!state.settings.childName) {
+    state.settings.childName = process.env.CHILD_NAME?.trim() || 'Liam';
+  }
   if (state.settings.autoScoutMonthly === undefined) state.settings.autoScoutMonthly = true;
   if (state.settings.lastScoutAt === undefined) state.settings.lastScoutAt = null;
   if (process.env.GOOGLE_SHEET_URL?.trim()) {
@@ -239,6 +243,7 @@ export function getPublicSettings() {
   const s = loadStore();
   return {
     familyName: s.settings.familyName || 'Our Family',
+    childName: s.settings.childName || process.env.CHILD_NAME?.trim() || 'Liam',
     defaultBranch: 'main',
     autoSyncMinutes: s.settings.autoSyncMinutes ?? 30,
     autoScoutMonthly: s.settings.autoScoutMonthly !== false,
@@ -667,6 +672,9 @@ export function updateSettings(patch) {
   const s = loadStore();
   if (patch.familyName !== undefined) {
     s.settings.familyName = String(patch.familyName).trim() || 'Our Family';
+  }
+  if (patch.childName !== undefined) {
+    s.settings.childName = String(patch.childName).trim() || 'Liam';
   }
   s.settings.defaultBranch = 'main';
   if (patch.autoSyncMinutes !== undefined) {

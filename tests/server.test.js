@@ -7,6 +7,7 @@ import { getBranchLiveStatus, MAIN_BRANCH } from '../server/config.js';
 import { createApp } from '../server/index.js';
 import { resetStoreForTests } from '../server/store.js';
 import { BiblioCommonsClient } from '../server/bibliocommons.js';
+import { extractFranchiseStem, isQualityKidFictionCandidate } from '../server/discoveryEngine.js';
 
 function startTestServer() {
   const app = createApp();
@@ -219,4 +220,59 @@ test('BiblioCommonsClient extracts accountId, auth headers, and gateway error me
     ),
     'Required parameters: accountId'
   );
+});
+
+test('Discovery V2 filters out nonfiction shark textbooks, foreign editions, and franchise spin-offs', () => {
+  assert.equal(extractFranchiseStem('Grumpy Monkey Party Time!'), 'grumpy monkey');
+  assert.equal(extractFranchiseStem('How to Catch a Unicorn'), 'how to catch');
+
+  // Rejects juvenile Dewey nonfiction ("Sharks!")
+  assert.equal(
+    isQualityKidFictionCandidate({
+      title: 'Sharks!',
+      callNumber: 'J 597.3 SHA',
+      subjects: ['Sharks Juvenile literature'],
+      genres: ['Informational works'],
+    }),
+    false
+  );
+
+  // Rejects Spanish edition
+  assert.equal(
+    isQualityKidFictionCandidate({
+      title: 'Grumpy Monkey ¡Aqui no duerme Nadie!',
+      callNumber: 'SP JP CUENTOS',
+      subjects: ['Chimpancés Novela juvenil'],
+      genres: ['Picture books'],
+    }),
+    false
+  );
+
+  // Accepts English fiction picture book
+  assert.equal(
+    isQualityKidFictionCandidate({
+      title: 'The Rabbit Listened',
+      callNumber: 'JP DOERRFELD',
+      subjects: ['Emotions Juvenile fiction'],
+      genres: ['Picture books'],
+    }),
+    true
+  );
+});
+
+test('Dashboard exposes childName (Liam), awardFeeds, and V2 autocomplete endpoint', async () => {
+  resetStoreForTests();
+  const srv = await startTestServer();
+  try {
+    const dash = await (await fetch(`${srv.baseUrl}/api/dashboard`)).json();
+    assert.equal(dash.settings.childName, 'Liam');
+    assert.ok(Array.isArray(dash.awardFeeds));
+    assert.ok(dash.awardFeeds.some((f) => f.id === 'nyt_best'));
+    assert.ok(dash.awardFeeds.some((f) => f.id === 'bn_best'));
+
+    const acShort = await (await fetch(`${srv.baseUrl}/api/catalog/autocomplete?q=a`)).json();
+    assert.deepEqual(acShort.results, []);
+  } finally {
+    await srv.close();
+  }
 });

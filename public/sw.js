@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pageturner-shell-v1';
+const CACHE_NAME = 'pageturner-shell-v2';
 const SHELL_ASSETS = ['/', '/styles.css', '/app.js', '/manifest.webmanifest', '/icons/icon.jpg'];
 
 self.addEventListener('install', (event) => {

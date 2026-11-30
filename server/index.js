@@ -46,10 +46,16 @@ import {
   BiblioCommonsClient,
   DISCOVER_AISLES,
   discoverBooks,
-  findSimilarBooks,
-  recommendFromFavorites,
   searchCatalog,
 } from './bibliocommons.js';
+import {
+  AWARD_FEEDS,
+  autocompleteCatalogBooks,
+  getAwardFeed,
+  getBookExplorerDetails,
+  getBooksLikeSeed,
+  getPickedForChild,
+} from './discoveryEngine.js';
 import {
   deleteEntryFromSheetWebhook,
   exportBookLogCsv,
@@ -350,6 +356,7 @@ export function createApp() {
       branch,
       branches: [branch],
       aisles: DISCOVER_AISLES.map(({ id, label, subtitle }) => ({ id, label, subtitle })),
+      awardFeeds: AWARD_FEEDS,
       cards,
       holds: enrichedHolds,
       queue: store.queue,
@@ -367,23 +374,39 @@ export function createApp() {
     });
   });
 
-  // Live personalized recommendations based on Logged ❤️ Favorites
+  // "Picked for Liam" — 6 ultra-high-signal next reads based on Loved ❤️ books & librarian co-occurrence
   app.get('/api/catalog/for-you', async (req, res) => {
     const { mainOnly = 'true', offset = '0' } = req.query;
+    const store = getStore();
+    const publicSettings = getPublicSettings();
     const kidFavorites = getLovedBooks('4');
     const favorites = kidFavorites.length > 0 ? kidFavorites : getLovedBooks();
-    const data = await recommendFromFavorites({
+    const data = await getPickedForChild({
       favorites,
+      logEntries: store.bookLog,
       logMap: getBookLogMap(),
       mainOnly: mainOnly !== 'false',
       offset: Number(offset) || 0,
+      childName: publicSettings.childName || 'Liam',
+    });
+    res.json(data);
+  });
+
+  // Live NYT Best Kids, Barnes & Noble Best Kids, Caldecott & Best of 2025-2026 Feeds
+  app.get('/api/catalog/feeds', async (req, res) => {
+    const { feed = 'nyt_best', mainOnly = 'false', hideRead = 'true' } = req.query;
+    const data = await getAwardFeed({
+      feedId: String(feed),
+      mainOnly: mainOnly === 'true',
+      hideRead: hideRead !== 'false',
+      logMap: getBookLogMap(),
     });
     res.json(data);
   });
 
   // Live curated discovery aisles
   app.get('/api/catalog/discover', async (req, res) => {
-    const { aisle = 'age4_picture', mainOnly = 'true', hideRead = 'true', page = '1' } = req.query;
+    const { aisle = 'funny_aloud', mainOnly = 'true', hideRead = 'true', page = '1' } = req.query;
     const data = await discoverBooks({
       aisleId: String(aisle),
       mainOnly: mainOnly !== 'false',
@@ -394,13 +417,36 @@ export function createApp() {
     res.json(data);
   });
 
-  // "Find Books Like..."
+  // Fixed "Find Books Like..." (Librarian Read-Alikes + Specific Fiction Picture Book Themes)
   app.get('/api/catalog/similar', async (req, res) => {
-    const { q = '', mainOnly = 'true', hideRead = 'true' } = req.query;
-    const data = await findSimilarBooks({
+    const { q = '', bibId = '', mainOnly = 'true', hideRead = 'true' } = req.query;
+    const data = await getBooksLikeSeed({
       query: String(q),
+      bibId: String(bibId),
       mainOnly: mainOnly !== 'false',
       hideRead: hideRead !== 'false',
+      logMap: getBookLogMap(),
+    });
+    res.json(data);
+  });
+
+  // Interactive Book & Author Deep-Dive Explorer (Series + Same Author + Librarian Read-Alikes)
+  app.get('/api/catalog/book-details', async (req, res) => {
+    const { bibId = '', title = '', author = '' } = req.query;
+    const data = await getBookExplorerDetails({
+      bibId: String(bibId),
+      title: String(title),
+      author: String(author),
+      logMap: getBookLogMap(),
+    });
+    res.json(data);
+  });
+
+  // Live Autocomplete Book Search for Book Log "+ Add a Book We Found"
+  app.get('/api/catalog/autocomplete', async (req, res) => {
+    const { q = '' } = req.query;
+    const data = await autocompleteCatalogBooks({
+      query: String(q),
       logMap: getBookLogMap(),
     });
     res.json(data);

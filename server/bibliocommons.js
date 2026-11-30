@@ -9,14 +9,15 @@ const USER_AGENT =
  */
 export const DISCOVER_AISLES = [
   {
-    id: 'age4_picture',
-    label: 'Age 4 Picture Books',
-    subtitle: '4+ star English picture books sitting on the shelf at San Mateo Main right now',
+    id: 'funny_aloud',
+    label: 'Funny Read-Alouds',
+    subtitle: 'Silly, laugh-out-loud picture books kids ask to read over and over',
     params: {
-      query: 'picture book',
+      query: 'funny humorous picture book stories',
       searchType: 'smart',
       f_FORMAT: 'BK',
       f_AUDIENCE: 'juvenile',
+      f_FICTION_TYPE: 'FICTION',
       f_PRIMARY_LANGUAGE: 'eng',
       f_UGC_RATING: 'FOUR_PLUS_STARS',
       sort: 'ugc_rating',
@@ -24,29 +25,61 @@ export const DISCOVER_AISLES = [
   },
   {
     id: 'new_picture',
-    label: 'New Picture Books',
-    subtitle: 'Brand-new 2025–2026 children’s arrivals just added to San Mateo Main',
+    label: 'Just Arrived (Last 60 Days)',
+    subtitle: 'Brand-new children’s picture books just added to San Mateo Main',
     params: {
       query: 'formatcode:(BK)',
       searchType: 'bl',
       f_AUDIENCE: 'juvenile',
+      f_FICTION_TYPE: 'FICTION',
       f_PRIMARY_LANGUAGE: 'eng',
       f_NEWLY_ACQUIRED: 'PAST_60_DAYS',
       sort: 'newly_acquired',
     },
   },
   {
-    id: 'funny_aloud',
-    label: 'Funny Read-Alouds',
-    subtitle: 'Silly, giggle-inducing picture books 4-year-olds ask to read over and over',
+    id: 'graphic_novels',
+    label: 'Early Graphic Novels',
+    subtitle: 'Dog Man, Narwhal & Jelly, Cat Kid, Pizza and Taco & comic adventures',
     params: {
-      query: 'funny picture book humorous stories',
+      query: 'humorous comic adventure',
+      searchType: 'smart',
+      f_FORMAT: 'GRAPHIC_NOVEL',
+      f_AUDIENCE: 'juvenile',
+      f_FICTION_TYPE: 'FICTION',
+      f_PRIMARY_LANGUAGE: 'eng',
+      f_UGC_RATING: 'FOUR_PLUS_STARS',
+      sort: 'ugc_rating',
+    },
+  },
+  {
+    id: 'feelings',
+    label: 'Big Feelings & Kindness',
+    subtitle: 'Expressive, funny stories about moods, courage, and friendship',
+    params: {
+      query: 'feelings grumpy emotions friendship humorous',
       searchType: 'smart',
       f_FORMAT: 'BK',
       f_AUDIENCE: 'juvenile',
+      f_FICTION_TYPE: 'FICTION',
       f_PRIMARY_LANGUAGE: 'eng',
       f_UGC_RATING: 'FOUR_PLUS_STARS',
-      sort: 'relevancy',
+      sort: 'ugc_rating',
+    },
+  },
+  {
+    id: 'trucks_dinos',
+    label: 'Trucks, Dinos & Dragons',
+    subtitle: 'Excavators, trucks, dinosaurs, and dragons on the shelf at Main',
+    params: {
+      query: 'trucks OR dinosaurs OR dragons',
+      searchType: 'smart',
+      f_FORMAT: 'BK',
+      f_AUDIENCE: 'juvenile',
+      f_FICTION_TYPE: 'FICTION',
+      f_PRIMARY_LANGUAGE: 'eng',
+      f_UGC_RATING: 'FOUR_PLUS_STARS',
+      sort: 'ugc_rating',
     },
   },
   {
@@ -54,47 +87,20 @@ export const DISCOVER_AISLES = [
     label: 'Bedtime & Cozy',
     subtitle: 'Gentle, rhythmic wind-down stories for cozy bedtime reading',
     params: {
-      query: 'bedtime goodnight sleep',
+      query: 'bedtime goodnight sleep story',
       searchType: 'smart',
       f_FORMAT: 'BK',
       f_AUDIENCE: 'juvenile',
+      f_FICTION_TYPE: 'FICTION',
       f_PRIMARY_LANGUAGE: 'eng',
       f_UGC_RATING: 'FOUR_PLUS_STARS',
-      sort: 'relevancy',
-    },
-  },
-  {
-    id: 'trucks_dinos',
-    label: 'Trucks, Dinos & Animals',
-    subtitle: 'Excavators, trains, dinosaurs, and animals for curious preschoolers',
-    params: {
-      query: 'trucks OR dinosaurs OR trains',
-      searchType: 'smart',
-      f_FORMAT: 'BK',
-      f_AUDIENCE: 'juvenile',
-      f_PRIMARY_LANGUAGE: 'eng',
-      f_UGC_RATING: 'FOUR_PLUS_STARS',
-      sort: 'relevancy',
-    },
-  },
-  {
-    id: 'caldecott',
-    label: 'Caldecott & Classics',
-    subtitle: 'Award-winning illustrated books and timeless favorites',
-    params: {
-      query: 'Caldecott Medal',
-      searchType: 'smart',
-      f_FORMAT: 'BK',
-      f_AUDIENCE: 'juvenile',
-      f_PRIMARY_LANGUAGE: 'eng',
-      f_UGC_RATING: 'FOUR_PLUS_STARS',
-      sort: 'relevancy',
+      sort: 'ugc_rating',
     },
   },
   {
     id: 'parents_picks',
     label: 'Parents’ Picks',
-    subtitle: '4+ star adult fiction & nonfiction ready on the shelf at Main',
+    subtitle: '4+ star adult fiction ready on the shelf at San Mateo Main',
     params: {
       query: 'formatcode:(BK)',
       searchType: 'bl',
@@ -258,9 +264,17 @@ function parseBiblioResults(json, { physicalOnly = true, onShelfAtMain = false }
     const status =
       avail.status || (availableCopies > 0 ? 'AVAILABLE' : totalCopies > 0 ? 'CHECKED_OUT' : 'ON_ORDER');
 
+    const rawCall = String(brief.callNumber || '');
+    if (/^(LB|SP|CH|JP-CHI)\b/i.test(rawCall)) continue;
+
     const rawAvg = Number(brief.rating?.averageRating ?? 0);
     const rating = rawAvg > 0 ? Math.round((rawAvg / 20) * 10) / 10 : null;
     const ratingCount = Number(brief.rating?.totalCount ?? 0);
+    const isbns = Array.isArray(brief.isbns) ? brief.isbns.map((x) => String(x).replace(/[^0-9Xx]/g, '')) : [];
+    const isbn13 = isbns.find((i) => i.length === 13 && i.startsWith('978'));
+    const coverUrl = isbn13
+      ? `https://images.booksense.com/images/${isbn13.slice(-3)}/${isbn13.slice(-6, -3)}/${isbn13}.jpg`
+      : brief.jacket?.large || brief.jacket?.medium || brief.jacket?.small || '';
 
     parsed.push({
       bibId: bib.id || id,
@@ -270,10 +284,11 @@ function parseBiblioResults(json, { physicalOnly = true, onShelfAtMain = false }
       year: brief.publicationDate || '',
       format: formatBiblioFormat(fmtCode),
       formatCode: fmtCode,
+      callNumber: rawCall,
       audience: Array.isArray(brief.audiences) ? brief.audiences[0] || '' : '',
       rating,
       ratingCount,
-      coverUrl: brief.jacket?.medium || brief.jacket?.large || brief.jacket?.small || '',
+      coverUrl,
       status,
       availableCopies,
       totalCopies,

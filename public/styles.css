@@ -1548,9 +1548,19 @@ textarea:focus {
   }
 
   .discover-mode-tabs {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    display: flex;
+    overflow-x: auto;
     width: 100%;
+    white-space: nowrap;
+    scrollbar-width: none;
+  }
+
+  .discover-mode-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .discover-mode-tabs .mode-tab {
+    flex: 0 0 auto;
   }
 
   .search-filters-inline,
@@ -1610,5 +1620,297 @@ textarea:focus {
 
   .toast {
     bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px) + 74px);
+  }
+}
+
+/* ==========================================================================
+   V2 Discovery, Live Search-to-Add Picker & Book Explorer Sheet
+   ========================================================================== */
+
+.autocomplete-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 195px;
+  gap: 10px;
+  align-items: center;
+}
+
+.autocomplete-bar input,
+.autocomplete-bar select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  font-family: inherit;
+  color: var(--ink-primary);
+}
+
+.autocomplete-results {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.autocomplete-item {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-warm);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+}
+
+.autocomplete-item .book-cover-xs {
+  width: 44px;
+  height: 62px;
+  border-radius: 5px;
+  object-fit: cover;
+  border: 1px solid var(--border-warm);
+  background: var(--bg-linen);
+}
+
+.manual-fallback-box {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-warm);
+}
+
+.manual-summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--pine-700);
+}
+
+.log-filter-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.log-quick-search {
+  min-height: 36px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-warm);
+  background: var(--bg-surface);
+  font-family: inherit;
+  font-size: 0.82rem;
+  width: 155px;
+}
+
+/* Clickable Book Cover, Title & Author Links */
+.cover-click-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 8px;
+  display: inline-flex;
+  transition: transform 0.14s ease;
+}
+
+.cover-click-btn:hover {
+  transform: translateY(-2px);
+}
+
+.book-title-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-weight: 700;
+  font-size: 0.96rem;
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.book-title-btn:hover {
+  color: var(--pine-700);
+  text-decoration: underline;
+}
+
+.book-author-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 0.83rem;
+  color: var(--pine-700);
+  text-align: left;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.book-author-btn:hover {
+  text-decoration: underline;
+}
+
+/* Interactive Book & Author Deep-Dive Sheet */
+.detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(24, 30, 27, 0.52);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.detail-sheet {
+  width: 100%;
+  max-width: 720px;
+  max-height: 88vh;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-warm);
+  border-radius: 20px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.detail-sheet-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-warm);
+}
+
+.detail-close-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--border-warm);
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.detail-sheet-body {
+  padding: 18px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.detail-hero {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-warm);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+}
+
+.book-cover-lg {
+  width: 104px;
+  height: 148px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1px solid var(--border-warm);
+  background: var(--bg-linen);
+}
+
+.detail-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1.25rem;
+  line-height: 1.25;
+}
+
+.detail-desc {
+  margin: 10px 0 0;
+  font-size: 0.87rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.detail-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 18px 0 12px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.detail-shelf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.detail-mini-card {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-warm);
+  border-radius: 12px;
+}
+
+@media (max-width: 860px) {
+  .autocomplete-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .log-filter-right {
+    justify-content: space-between;
+    width: 100%;
+  }
+
+  .log-quick-search {
+    flex: 1;
+    font-size: 16px;
+  }
+
+  .detail-overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .detail-sheet {
+    max-width: 100%;
+    max-height: 91vh;
+    border-radius: 22px 22px 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .detail-hero {
+    grid-template-columns: 82px minmax(0, 1fr);
+    gap: 12px;
+    padding: 13px;
+  }
+
+  .book-cover-lg {
+    width: 82px;
+    height: 118px;
+  }
+
+  .detail-shelf-grid {
+    grid-template-columns: 1fr;
   }
 }

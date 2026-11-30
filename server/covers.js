@@ -202,7 +202,7 @@ async function findOpenLibraryCover({ title, author, isbn }) {
       if (author) params.set('author', author);
       const res = await fetchWithTimeout(
         `https://openlibrary.org/search.json?${params.toString()}`,
-        { headers: { 'User-Agent': 'PageTurner-SanMateo/1.0' } },
+        { headers: { 'User-Agent': 'Bookwerm/2.0' } },
         6500
       );
       if (res.ok) {

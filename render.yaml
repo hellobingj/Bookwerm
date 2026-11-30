@@ -1,13 +1,13 @@
 services:
   - type: web
-    name: pageturner-san-mateo
+    name: bookwerm
     runtime: node
     plan: starter
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /api/health
     disk:
-      name: pageturner-vault
+      name: bookwerm-vault
       mountPath: /app/data
       sizeGB: 1
     envVars:

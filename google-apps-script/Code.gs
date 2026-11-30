@@ -1,7 +1,7 @@
 /**
- * PageTurner <-> Google Sheets 2-Way Cloud Database Bridge (10-Column BookLog)
+ * Bookwerm <-> Google Sheets 2-Way Cloud Database Bridge (10-Column BookLog)
  *
- * 1-Minute Setup inside your "PageTurner — Family Book Log" Google Sheet:
+ * 1-Minute Setup inside your "Bookwerm — Family Book Log" Google Sheet:
  * 1. Click Extensions -> Apps Script
  * 2. Paste this entire file and click Save
  * 3. Click Deploy -> New deployment -> Web app

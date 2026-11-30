@@ -576,7 +576,7 @@ export async function findSimilarBooks({ query = '', mainOnly = true, logMap = n
     try {
       const olRes = await fetchWithTimeout(
         `https://openlibrary.org/search.json?q=${encodeURIComponent(clean)}&limit=1&fields=title,subject`,
-        { headers: { 'User-Agent': 'PageTurner-SanMateo/1.0' } },
+        { headers: { 'User-Agent': 'Bookwerm/2.0' } },
         4500
       );
       if (olRes.ok) {
@@ -689,7 +689,7 @@ export async function searchCatalog({
 
   try {
     const olUrl = `https://openlibrary.org/search.json?q=${encodeURIComponent(cleanQuery)}&limit=12&fields=key,title,author_name,first_publish_year,cover_i,isbn`;
-    const olRes = await fetchWithTimeout(olUrl, { headers: { 'User-Agent': 'PageTurner-SanMateo/1.0' } }, 6500);
+    const olRes = await fetchWithTimeout(olUrl, { headers: { 'User-Agent': 'Bookwerm/2.0' } }, 6500);
     if (olRes.ok) {
       const olJson = await olRes.json();
       const docs = Array.isArray(olJson.docs) ? olJson.docs : [];

@@ -1,5 +1,5 @@
-const CACHE_NAME = 'bookwerm-shell-v5';
-const SHELL_ASSETS = ['/', '/styles.css?v=4', '/app.js?v=4', '/manifest.webmanifest', '/icons/icon.jpg?v=5'];
+const CACHE_NAME = 'bookwerm-shell-v6';
+const SHELL_ASSETS = ['/', '/styles.css?v=4', '/app.js?v=4', '/manifest.webmanifest', '/icons/icon.jpg?v=6'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

@@ -65,6 +65,11 @@ import {
 } from './sheets.js';
 import { checkBooksAvailabilityBatch, runMonthlyNewBookScout } from './scout.js';
 import { resolveVerifiedCover } from './covers.js';
+import {
+  csrfOriginGuard,
+  safeEqualString,
+  securityHeadersMiddleware,
+} from './security.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,6 +112,7 @@ async function placeSingleHold({
   cardId,
   catalogUrl,
   queueItemId,
+  reader = '4-Year-Old',
   sharedClient = null,
   skipSync = false,
 }) {
@@ -120,7 +126,7 @@ async function placeSingleHold({
     const entry = upsertBookLogEntry({
       title: record.title,
       author: record.author,
-      reader: '4-Year-Old',
+      reader: reader || '4-Year-Old',
       status: 'on_hold',
       coverUrl: record.coverUrl,
       catalogUrl: record.catalogUrl,
@@ -287,8 +293,10 @@ async function executeMonthlyScout(maxAdd = 8) {
 export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(securityHeadersMiddleware);
+  app.use(express.json({ limit: '256kb' }));
   app.use(cookieParser());
+  app.use('/api', csrfOriginGuard);
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, app: 'Bookwerm', library: LIBRARY_CONFIG.name, vercel: Boolean(process.env.VERCEL) });
@@ -297,11 +305,17 @@ export function createApp() {
   // Scheduled Monthly New-Book Scout endpoint (triggered automatically by vercel.json Cron)
   app.get('/api/cron/monthly-scout', async (req, res) => {
     const expected = process.env.CRON_SECRET?.trim();
-    if (expected) {
-      const authHeader = String(req.headers.authorization || '');
-      if (authHeader !== `Bearer ${expected}`) {
-        return res.status(401).json({ error: 'Unauthorized cron request' });
-      }
+    const authHeader = String(req.headers.authorization || '');
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const validBearer = Boolean(expected && bearerToken && safeEqualString(bearerToken, expected));
+    const validFamilySession = isPasscodeEnabled() && isAuthenticated(req);
+    const allowedUnconfiguredLocal =
+      !expected &&
+      !isPasscodeEnabled() &&
+      (!process.env.VERCEL || String(req.headers['user-agent'] || '').includes('vercel-cron'));
+
+    if (!validBearer && !validFamilySession && !allowedUnconfiguredLocal) {
+      return res.status(401).json({ error: 'Unauthorized cron request' });
     }
     try {
       const outcome = await executeMonthlyScout(6);
@@ -379,7 +393,7 @@ export function createApp() {
     const { mainOnly = 'true', offset = '0' } = req.query;
     const store = getStore();
     const publicSettings = getPublicSettings();
-    const kidFavorites = getLovedBooks('4');
+    const kidFavorites = getLovedBooks('kid');
     const favorites = kidFavorites.length > 0 ? kidFavorites : getLovedBooks();
     const data = await getPickedForChild({
       favorites,
@@ -442,11 +456,12 @@ export function createApp() {
     res.json(data);
   });
 
-  // Live Autocomplete Book Search for Book Log "+ Add a Book We Found"
+  // Live Autocomplete Book Search for Book Log "+ Add a Book We Found" (supports Kids + Parents + ISBN)
   app.get('/api/catalog/autocomplete', async (req, res) => {
-    const { q = '' } = req.query;
+    const { q = '', reader = 'kids' } = req.query;
     const data = await autocompleteCatalogBooks({
       query: String(q),
+      reader: String(reader),
       logMap: getBookLogMap(),
     });
     res.json(data);
@@ -528,6 +543,7 @@ export function createApp() {
         coverUrl: entry.coverUrl,
         bibId: entry.bibId || entry.smplAvailability?.bibId || '',
         catalogUrl: entry.catalogUrl,
+        reader: entry.reader || '4-Year-Old',
         cardId,
         sharedClient,
         skipSync: true,
@@ -672,7 +688,8 @@ export function createApp() {
   });
 
   app.delete('/api/log/:id', async (req, res) => {
-    const removed = deleteBookLogEntry(req.params.id);
+    const fallbackTitle = String(req.body?.title || req.query?.title || '');
+    const removed = deleteBookLogEntry(req.params.id, fallbackTitle);
     if (!removed) return res.status(404).json({ error: 'Log entry not found' });
     const webhookUrl = getSheetWebhookUrl();
     if (webhookUrl) {
@@ -717,14 +734,24 @@ export function createApp() {
     }
   });
 
-  app.post('/api/log/import-csv', (req, res) => {
+  app.post('/api/log/import-csv', async (req, res) => {
     const csvText = req.body?.csv || '';
     const rows = parseBookLogCsv(csvText);
     if (rows.length === 0) {
       return res.status(400).json({ error: 'No book titles found in the pasted CSV or list.' });
     }
     const summary = bulkMergeBookLog(rows);
-    res.json({ ok: true, ...summary });
+    const webhookUrl = getSheetWebhookUrl();
+    if (webhookUrl && Array.isArray(summary.entries) && summary.entries.length > 0) {
+      const toPush = summary.entries.slice(0, 25);
+      for (let i = 0; i < toPush.length; i += 5) {
+        await Promise.all(
+          toPush.slice(i, i + 5).map((entry) => pushEntryToSheetWebhook(webhookUrl, entry).catch(() => {}))
+        );
+      }
+      markSheetSynced();
+    }
+    res.json({ ok: true, added: summary.added, updated: summary.updated, total: summary.total });
   });
 
   app.get('/api/log/export.csv', (_req, res) => {
@@ -735,8 +762,12 @@ export function createApp() {
   });
 
   app.put('/api/sheets/config', (req, res) => {
-    const updated = updateSheetConfig(req.body || {});
-    res.json({ ok: true, settings: updated });
+    try {
+      const updated = updateSheetConfig(req.body || {});
+      res.json({ ok: true, settings: updated });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Invalid Google Sheet configuration.' });
+    }
   });
 
   app.post('/api/sheets/sync', async (_req, res) => {

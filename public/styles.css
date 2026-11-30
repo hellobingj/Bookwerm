@@ -829,7 +829,7 @@ textarea:focus {
 
 .log-form-grid {
   display: grid;
-  grid-template-columns: 1.5fr 1.1fr 0.9fr 1fr;
+  grid-template-columns: 1.4fr 1.1fr 0.85fr 0.85fr 1fr;
   gap: 11px;
 }
 
@@ -1635,9 +1635,33 @@ textarea:focus {
 
 .autocomplete-bar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 195px;
+  grid-template-columns: minmax(0, 1fr) 175px 185px;
   gap: 10px;
   align-items: center;
+}
+
+.autocomplete-input-with-scan {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.autocomplete-input-with-scan input {
+  flex: 1;
+  min-width: 0;
+}
+
+.scan-isbn-btn {
+  flex-shrink: 0;
+  min-height: 44px;
+  white-space: nowrap;
+}
+
+.tag-reader {
+  background: #ede9fe;
+  color: #4c1d95;
+  border-color: #ddd6fe;
+  font-weight: 600;
 }
 
 .autocomplete-bar input,

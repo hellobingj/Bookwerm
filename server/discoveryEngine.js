@@ -1,11 +1,12 @@
 import { LIBRARY_CONFIG, MAIN_BRANCH } from './config.js';
 import { normalizeBookTitle } from './sheets.js';
+import { BoundedMap } from './security.js';
 
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-// In-memory TTL cache (30 min) so repeat tab switches & Fresh Picks feel instant
-const cacheStore = new Map();
+// Bounded in-memory TTL cache (30 min, max 400 keys) so repeat tab switches feel instant without leaking RAM
+const cacheStore = new BoundedMap(400);
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
 
 function getCached(key) {
@@ -1303,28 +1304,42 @@ export async function getBookExplorerDetails({
  * Live Autocomplete Book Search for Book Log "+ Add a Book We Found"!
  * Searches San Mateo Public Library first (with live Main Library 7S status) + Open Library fallback.
  */
-export async function autocompleteCatalogBooks({ query = '', logMap = new Map() } = {}) {
-  const clean = String(query || '').trim();
+export async function autocompleteCatalogBooks({ query = '', reader = 'kids', logMap = new Map() } = {}) {
+  const clean = String(query || '').trim().slice(0, 140);
   if (clean.length < 2) return { results: [] };
+
+  const digitsOnly = clean.replace(/[^0-9Xx]/g, '');
+  const isIsbn = /^(97[89]\d{10}|\d{9}[\dXx])$/.test(digitsOnly);
+  const searchQuery = isIsbn ? digitsOnly : clean;
+  const isParentSearch = /parent|adult/i.test(String(reader || ''));
 
   const results = [];
   const seen = new Set();
 
   try {
-    // Search kids books first + general physical books so any title/series ("How to Catch") matches cleanly
-    const { results: smplKids } = await searchSmplWithMainStatus(
-      {
-        query: clean,
-        searchType: 'smart',
-        f_PRIMARY_LANGUAGE: 'eng',
-        f_AUDIENCE: 'juvenile',
-        limit: '10',
-      },
-      { mainOnly: false, physicalOnly: true }
-    );
+    const params = {
+      query: searchQuery,
+      searchType: 'smart',
+      f_PRIMARY_LANGUAGE: 'eng',
+      limit: '10',
+    };
+    if (!isIsbn && !isParentSearch) {
+      params.f_AUDIENCE = 'juvenile';
+    }
 
-    for (const item of smplKids) {
-      if (!isQualityKidFictionCandidate(item, { allowGraphicNovel: true, allowNonfiction: true })) continue;
+    const { results: smplHits } = await searchSmplWithMainStatus(params, {
+      mainOnly: false,
+      physicalOnly: true,
+    });
+
+    for (const item of smplHits) {
+      if (
+        !isIsbn &&
+        !isParentSearch &&
+        !isQualityKidFictionCandidate(item, { allowGraphicNovel: true, allowNonfiction: true })
+      ) {
+        continue;
+      }
       const norm = normalizeBookTitle(item.title);
       if (!norm || seen.has(norm)) continue;
       seen.add(norm);
@@ -1339,7 +1354,8 @@ export async function autocompleteCatalogBooks({ query = '', logMap = new Map() 
 
   if (results.length < 4) {
     try {
-      const olUrl = `https://openlibrary.org/search.json?q=${encodeURIComponent(clean)}&limit=6&fields=title,author_name,first_publish_year,cover_i,isbn`;
+      const olParam = isIsbn ? `isbn=${encodeURIComponent(digitsOnly)}` : `q=${encodeURIComponent(clean)}`;
+      const olUrl = `https://openlibrary.org/search.json?${olParam}&limit=6&fields=title,author_name,first_publish_year,cover_i,isbn`;
       const olRes = await fetchWithTimeout(olUrl, { headers: { 'User-Agent': USER_AGENT } }, 5000);
       if (olRes.ok) {
         const olJson = await olRes.json();
@@ -1355,7 +1371,7 @@ export async function autocompleteCatalogBooks({ query = '', logMap = new Map() 
             title,
             author,
             year: doc.first_publish_year ? String(doc.first_publish_year) : '',
-            format: 'Picture Book',
+            format: isParentSearch ? 'Book' : 'Picture Book',
             coverUrl: coverFromIsbnOrFallback(doc.isbn || [], coverFallback),
             onShelfAtMain: false,
             status: 'CATALOG_LOOKUP',
@@ -1373,6 +1389,7 @@ export async function autocompleteCatalogBooks({ query = '', logMap = new Map() 
 
   return {
     query: clean,
+    isIsbn,
     results: results.slice(0, 10),
   };
 }

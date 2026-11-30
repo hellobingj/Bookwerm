@@ -1,6 +1,12 @@
 /**
- * Two-way Google Sheet Book Log integration (10-column schema with Source column).
+ * Two-way Google Sheet Book Log integration (10-column schema with SSRF & Formula-Injection protection).
  */
+import {
+  cleanBoundedString,
+  isAllowedGoogleWebhookUrl,
+  sanitizeHttpUrl,
+  sanitizeSheetCell,
+} from './security.js';
 
 function parseCsvLine(line) {
   const cols = [];
@@ -33,6 +39,18 @@ export function normalizeBookTitle(title) {
     .trim();
 }
 
+export function normalizeIsoDate(raw) {
+  const fallback = new Date().toISOString().slice(0, 10);
+  if (!raw) return fallback;
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  return fallback;
+}
+
 export function normalizeStatus(raw) {
   const s = String(raw || '').toLowerCase();
   if (s.includes('love') || s.includes('❤') || s.includes('favorite')) return 'loved';
@@ -57,10 +75,12 @@ export function formatStatusForSheet(status) {
 
 export function parseBookLogCsv(csvText) {
   const lines = String(csvText || '')
+    .slice(0, 250000)
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .split('\n')
-    .filter((l) => l.trim().length > 0);
+    .filter((l) => l.trim().length > 0)
+    .slice(0, 600);
 
   if (lines.length === 0) return [];
 
@@ -115,19 +135,19 @@ export function parseBookLogCsv(csvText) {
   for (let i = start; i < lines.length; i += 1) {
     const cols = parseCsvLine(lines[i]);
     const get = (idx) => (idx >= 0 && idx < cols.length ? cols[idx].trim() : '');
-    const title = get(colMap.title);
+    const title = cleanBoundedString(get(colMap.title).replace(/^'+/, ''), 240);
     if (!title) continue;
     rows.push({
-      date: get(colMap.date) || new Date().toISOString().slice(0, 10),
+      date: normalizeIsoDate(get(colMap.date)),
       title,
-      author: get(colMap.author),
-      reader: get(colMap.reader) || '4-Year-Old',
+      author: cleanBoundedString(get(colMap.author).replace(/^'+/, ''), 180),
+      reader: cleanBoundedString(get(colMap.reader), 60, '4-Year-Old'),
       status: normalizeStatus(get(colMap.status) || 'to_borrow'),
-      source: get(colMap.source) || 'Added by Us',
-      theme: get(colMap.theme) || 'Picture Book',
-      notes: get(colMap.notes),
-      catalogUrl: get(colMap.catalogUrl),
-      bibId: get(colMap.bibId),
+      source: cleanBoundedString(get(colMap.source), 80, 'Added by Us'),
+      theme: cleanBoundedString(get(colMap.theme), 80, 'Picture Book'),
+      notes: cleanBoundedString(get(colMap.notes).replace(/^'+/, ''), 800),
+      catalogUrl: sanitizeHttpUrl(get(colMap.catalogUrl)),
+      bibId: cleanBoundedString(get(colMap.bibId), 40),
     });
   }
   return rows;
@@ -135,8 +155,8 @@ export function parseBookLogCsv(csvText) {
 
 export function exportBookLogCsv(entries) {
   const escCsv = (val) => {
-    const s = String(val ?? '');
-    return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+    const s = sanitizeSheetCell(val);
+    return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
   };
   const header = [
     'Date',
@@ -150,11 +170,11 @@ export function exportBookLogCsv(entries) {
     'SMPL Link',
     'BibID',
   ];
-  const lines = [header.map(escCsv).join(',')];
+  const lines = [header.map((h) => (/[",\n\r]/.test(h) ? `"${h}"` : h)).join(',')];
   for (const e of entries) {
     lines.push(
       [
-        e.date || new Date().toISOString().slice(0, 10),
+        normalizeIsoDate(e.date),
         e.title,
         e.author || '',
         e.reader || '4-Year-Old',
@@ -162,7 +182,7 @@ export function exportBookLogCsv(entries) {
         e.source || 'Added by Us',
         e.theme || 'Picture Book',
         e.notes || '',
-        e.catalogUrl || '',
+        sanitizeHttpUrl(e.catalogUrl || ''),
         e.bibId || '',
       ]
         .map(escCsv)
@@ -172,70 +192,102 @@ export function exportBookLogCsv(entries) {
   return lines.join('\n');
 }
 
+function buildWebhookUrlWithOptionalToken(webhookUrl) {
+  const secret = process.env.GOOGLE_SHEET_WEBHOOK_SECRET?.trim();
+  if (!secret) return webhookUrl;
+  const u = new URL(webhookUrl);
+  u.searchParams.set('token', secret);
+  return u.toString();
+}
+
 export async function pullFromSheetWebhook(webhookUrl) {
   if (!webhookUrl) throw new Error('Google Sheet sync URL is not configured yet.');
-  const res = await fetch(webhookUrl, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-    redirect: 'follow',
-  });
-  if (!res.ok) throw new Error(`Google Sheet sync returned status ${res.status}`);
-  const data = await res.json();
-  const rows = Array.isArray(data?.rows) ? data.rows : [];
-  return rows
-    .filter((r) => r && r.title)
-    .map((r) => ({
-      date: r.date || new Date().toISOString().slice(0, 10),
-      title: String(r.title).trim(),
-      author: String(r.author || '').trim(),
-      reader: String(r.reader || '4-Year-Old').trim(),
-      status: normalizeStatus(r.status),
-      source: String(r.source || 'Added by Us').trim(),
-      theme: String(r.theme || 'Picture Book').trim(),
-      notes: String(r.notes || '').trim(),
-      catalogUrl: String(r.catalogUrl || '').trim(),
-      bibId: String(r.bibId || '').trim(),
-    }));
+  if (!isAllowedGoogleWebhookUrl(webhookUrl)) {
+    throw new Error('Invalid Google Sheet webhook host. Must be https://script.google.com/macros/...');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    const res = await fetch(buildWebhookUrlWithOptionalToken(webhookUrl), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`Google Sheet sync returned status ${res.status}`);
+    const data = await res.json();
+    const rows = Array.isArray(data?.rows) ? data.rows : [];
+    return rows
+      .filter((r) => r && r.title)
+      .map((r) => ({
+        date: normalizeIsoDate(r.date),
+        title: cleanBoundedString(r.title, 240),
+        author: cleanBoundedString(r.author, 180),
+        reader: cleanBoundedString(r.reader, 60, '4-Year-Old'),
+        status: normalizeStatus(r.status),
+        source: cleanBoundedString(r.source, 80, 'Added by Us'),
+        theme: cleanBoundedString(r.theme, 80, 'Picture Book'),
+        notes: cleanBoundedString(r.notes, 800),
+        catalogUrl: sanitizeHttpUrl(r.catalogUrl),
+        bibId: cleanBoundedString(r.bibId, 40),
+      }));
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function pushEntryToSheetWebhook(webhookUrl, entry) {
-  if (!webhookUrl) return { ok: false, skipped: true };
+  if (!webhookUrl || !isAllowedGoogleWebhookUrl(webhookUrl)) return { ok: false, skipped: true };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
   try {
-    const res = await fetch(webhookUrl, {
+    const secret = process.env.GOOGLE_SHEET_WEBHOOK_SECRET?.trim() || undefined;
+    const res = await fetch(buildWebhookUrlWithOptionalToken(webhookUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       redirect: 'follow',
+      signal: controller.signal,
       body: JSON.stringify({
         action: 'upsert',
-        date: entry.date || new Date().toISOString().slice(0, 10),
-        title: entry.title,
-        author: entry.author || '',
-        reader: entry.reader || '4-Year-Old',
+        token: secret,
+        date: normalizeIsoDate(entry.date),
+        title: sanitizeSheetCell(entry.title),
+        author: sanitizeSheetCell(entry.author || ''),
+        reader: sanitizeSheetCell(entry.reader || '4-Year-Old'),
         status: formatStatusForSheet(entry.status),
-        source: entry.source || 'Added by Us',
-        theme: entry.theme || 'Picture Book',
-        notes: entry.notes || '',
-        catalogUrl: entry.catalogUrl || '',
-        bibId: entry.bibId || '',
+        source: sanitizeSheetCell(entry.source || 'Added by Us'),
+        theme: sanitizeSheetCell(entry.theme || 'Picture Book'),
+        notes: sanitizeSheetCell(entry.notes || ''),
+        catalogUrl: sanitizeHttpUrl(entry.catalogUrl || ''),
+        bibId: sanitizeSheetCell(entry.bibId || ''),
       }),
     });
     return { ok: res.ok };
   } catch (err) {
     return { ok: false, error: err.message };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 export async function deleteEntryFromSheetWebhook(webhookUrl, title) {
-  if (!webhookUrl || !title) return { ok: false, skipped: true };
+  if (!webhookUrl || !title || !isAllowedGoogleWebhookUrl(webhookUrl)) return { ok: false, skipped: true };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
   try {
-    const res = await fetch(webhookUrl, {
+    const secret = process.env.GOOGLE_SHEET_WEBHOOK_SECRET?.trim() || undefined;
+    const res = await fetch(buildWebhookUrlWithOptionalToken(webhookUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       redirect: 'follow',
-      body: JSON.stringify({ action: 'delete', title }),
+      signal: controller.signal,
+      body: JSON.stringify({ action: 'delete', token: secret, title: String(title).slice(0, 240) }),
     });
     return { ok: res.ok };
   } catch (err) {
     return { ok: false, error: err.message };
+  } finally {
+    clearTimeout(timer);
   }
 }

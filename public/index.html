@@ -21,7 +21,7 @@
       href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/styles.css?v=4" />
+    <link rel="stylesheet" href="/styles.css?v=7" />
   </head>
   <body>
     <!-- Family Passcode Gate -->
@@ -181,19 +181,41 @@
           <!-- Collapsible Live Search-to-Add Book Picker -->
           <details class="card-surface add-book-drawer" id="add-book-drawer">
             <summary class="drawer-summary">
-              <span><strong>+ Search &amp; Add a Book</strong> (searches real titles, series &amp; covers)</span>
+              <span><strong>+ Search, Scan ISBN &amp; Add a Book</strong> (kids &amp; parent reads)</span>
             </summary>
 
             <div class="drawer-form">
               <div class="autocomplete-bar">
-                <div class="autocomplete-input-wrap">
-                  <label for="log-search-input" class="sr-only">Search book title, series, or author</label>
+                <div class="autocomplete-input-wrap autocomplete-input-with-scan">
+                  <label for="log-search-input" class="sr-only">Search book title, series, author, or ISBN</label>
                   <input
                     id="log-search-input"
                     type="search"
-                    placeholder="Type a title, series, or author (e.g. How to Catch, Mo Willems, Narwhal)…"
+                    placeholder="Type a title, series, author, or 13-digit ISBN…"
                     autocomplete="off"
                   />
+                  <button
+                    type="button"
+                    id="btn-scan-isbn"
+                    class="btn btn-secondary btn-sm scan-isbn-btn"
+                    title="Scan back-cover ISBN barcode with camera"
+                  >
+                    📷 Scan ISBN
+                  </button>
+                  <input
+                    id="isbn-camera-input"
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    class="hidden"
+                  />
+                </div>
+                <div class="autocomplete-reader-wrap">
+                  <label for="log-picker-reader" class="sr-only">Reader</label>
+                  <select id="log-picker-reader" title="Who is this book for?">
+                    <option value="4-Year-Old" id="opt-picker-child">For: Liam (Kids)</option>
+                    <option value="Parents">For: Parents / Adults</option>
+                  </select>
                 </div>
                 <div class="autocomplete-status-wrap">
                   <label for="log-picker-status" class="sr-only">Save status</label>
@@ -208,7 +230,7 @@
 
               <div id="log-search-results" class="autocomplete-results">
                 <p class="meta-caption">
-                  Start typing above to search San Mateo Main Library &amp; pick exact books to add in 1 tap.
+                  Start typing or tap <strong>📷 Scan ISBN</strong> to search San Mateo Main Library &amp; add in 1 tap.
                 </p>
               </div>
             </div>
@@ -226,6 +248,13 @@
                   <div class="field">
                     <label for="log-author">Author (optional)</label>
                     <input id="log-author" type="text" placeholder="e.g. Julia Donaldson" />
+                  </div>
+                  <div class="field">
+                    <label for="log-reader">Reader</label>
+                    <select id="log-reader">
+                      <option value="4-Year-Old" id="opt-manual-child">Liam (Kids)</option>
+                      <option value="Parents">Parents / Adults</option>
+                    </select>
                   </div>
                   <div class="field">
                     <label for="log-status">Status</label>
@@ -247,6 +276,7 @@
                       <option value="Feelings & Kindness">Feelings &amp; Kindness</option>
                       <option value="Early Graphic Novels">Early Graphic Novels</option>
                       <option value="Early STEM">Early STEM</option>
+                      <option value="Adult Fiction / Nonfiction">Adult Fiction / Nonfiction</option>
                       <option value="Picture Book">Picture Book</option>
                     </select>
                   </div>
@@ -278,6 +308,7 @@
               <button type="button" class="chip" data-log-filter="on_shelf_main">On Shelf at Main</button>
               <button type="button" class="chip" data-log-filter="awards">NYT / B&amp;N / Caldecott</button>
               <button type="button" class="chip" data-log-filter="loved">Loved ❤️</button>
+              <button type="button" class="chip" data-log-filter="parents">Parents</button>
               <button type="button" class="chip" data-log-filter="scout">Monthly Scout</button>
               <button type="button" class="chip" data-log-filter="all">All Books</button>
             </div>
@@ -645,6 +676,6 @@
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=4"></script>
+    <script type="module" src="/app.js?v=7"></script>
   </body>
 </html>

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { LIBRARY_CONFIG } from './config.js';
+import { BoundedMap, isSafePublicImageUrl } from './security.js';
 
 /**
  * Multi-source verified book front-cover resolver.
@@ -21,6 +22,7 @@ const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const MIN_VALID_IMAGE_BYTES = 1500;
+const MAX_VALID_IMAGE_BYTES = 5 * 1024 * 1024;
 
 // Exact SHA-256 hashes of known generic placeholder images (Syndetics gray circle-book icons)
 const PLACEHOLDER_SHA256 = new Set([
@@ -28,8 +30,8 @@ const PLACEHOLDER_SHA256 = new Set([
   '1f150adab6137b663deda51e23691d174a7a7817f115bb7e4ff74d7254feb275', // Syndetics LC.JPG generic book icon (17,804 B)
 ]);
 
-const urlValidityCache = new Map();
-const titleCoverCache = new Map();
+const urlValidityCache = new BoundedMap(500);
+const titleCoverCache = new BoundedMap(500);
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 6500) {
   const controller = new AbortController();
@@ -64,7 +66,7 @@ function extractIsbn13(text) {
  * not a tiny 1x1 blank pixel, and not Syndetics's generic gray book icon).
  */
 export async function isValidCoverImage(url) {
-  if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
+  if (!isSafePublicImageUrl(url)) return false;
   if (urlValidityCache.has(url)) return urlValidityCache.get(url);
 
   try {
@@ -92,8 +94,14 @@ export async function isValidCoverImage(url) {
       return false;
     }
 
+    const declaredLength = Number(res.headers.get('content-length') || 0);
+    if (declaredLength > MAX_VALID_IMAGE_BYTES) {
+      urlValidityCache.set(url, false);
+      return false;
+    }
+
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.byteLength < MIN_VALID_IMAGE_BYTES) {
+    if (buf.byteLength < MIN_VALID_IMAGE_BYTES || buf.byteLength > MAX_VALID_IMAGE_BYTES) {
       urlValidityCache.set(url, false);
       return false;
     }

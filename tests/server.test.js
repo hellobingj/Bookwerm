@@ -5,9 +5,17 @@ import http from 'node:http';
 import { encryptSecret, decryptSecret, maskCardNumber, createSessionToken, verifySessionToken } from '../server/crypto.js';
 import { getBranchLiveStatus, MAIN_BRANCH } from '../server/config.js';
 import { createApp } from '../server/index.js';
-import { resetStoreForTests } from '../server/store.js';
+import {
+  deterministicLogId,
+  getLovedBooks,
+  replaceBookLogFromSheet,
+  resetStoreForTests,
+  upsertBookLogEntry,
+} from '../server/store.js';
 import { BiblioCommonsClient } from '../server/bibliocommons.js';
 import { extractFranchiseStem, isQualityKidFictionCandidate } from '../server/discoveryEngine.js';
+import { isValidCoverImage } from '../server/covers.js';
+import { resetRateLimitsForTests } from '../server/security.js';
 
 function startTestServer() {
   const app = createApp();
@@ -276,3 +284,165 @@ test('Dashboard exposes childName (Liam), awardFeeds, and V2 autocomplete endpoi
     await srv.close();
   }
 });
+
+test('Security hardening: CSP headers, CSRF Origin guard, SSRF webhook/cover guard, login rate limit, and cron auth', async () => {
+  process.env.APP_PASSCODE = 'bookwerm-family-secret';
+  process.env.CRON_SECRET = 'cron-secret-token-99';
+  resetRateLimitsForTests();
+  resetStoreForTests();
+  const srv = await startTestServer();
+
+  try {
+    // 1. Strict HTTP security headers present
+    const healthRes = await fetch(`${srv.baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const csp = healthRes.headers.get('content-security-policy') || '';
+    assert.ok(csp.includes("script-src 'self'"));
+    assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(healthRes.headers.get('x-frame-options'), 'DENY');
+
+    // 2. Cron endpoint blocks unauthenticated & wrong-token requests (401)
+    const cronNoAuth = await fetch(`${srv.baseUrl}/api/cron/monthly-scout`);
+    assert.equal(cronNoAuth.status, 401);
+    const cronBadAuth = await fetch(`${srv.baseUrl}/api/cron/monthly-scout`, {
+      headers: { Authorization: 'Bearer wrong-token' },
+    });
+    assert.equal(cronBadAuth.status, 401);
+
+    // 3. Cross-origin mutation blocked by CSRF Origin guard (403)
+    const csrfRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil-attacker.example',
+      },
+      body: JSON.stringify({ passcode: 'bookwerm-family-secret' }),
+    });
+    assert.equal(csrfRes.status, 403);
+
+    // 4. Brute-force login rate limiter locks after 5 failed attempts (429 + Retry-After)
+    for (let i = 0; i < 5; i += 1) {
+      const bad = await fetch(`${srv.baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: `wrong-${i}` }),
+      });
+      assert.equal(bad.status, 401);
+    }
+    const sixth = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'bookwerm-family-secret' }),
+    });
+    assert.equal(sixth.status, 429);
+    assert.ok(Number(sixth.headers.get('retry-after')) >= 1);
+
+    // Reset rate limit, sign in cleanly, and test SSRF webhook blocking
+    resetRateLimitsForTests();
+    const loginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'bookwerm-family-secret' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+    const ssrfMeta = await fetch(`${srv.baseUrl}/api/sheets/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ webhookUrl: 'http://169.254.169.254/latest/meta-data/' }),
+    });
+    assert.equal(ssrfMeta.status, 400);
+
+    const ssrfArbitrary = await fetch(`${srv.baseUrl}/api/sheets/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ webhookUrl: 'https://evil.example/macros/s/abc/exec' }),
+    });
+    assert.equal(ssrfArbitrary.status, 400);
+
+    const validAppsScript = await fetch(`${srv.baseUrl}/api/sheets/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ webhookUrl: 'https://script.google.com/macros/s/AKfycbTest123/exec' }),
+    });
+    assert.equal(validAppsScript.status, 200);
+
+    // 5. Cover image SSRF guard blocks loopback and cloud metadata IPs before network I/O
+    assert.equal(await isValidCoverImage('http://127.0.0.1:8080/secret.jpg'), false);
+    assert.equal(await isValidCoverImage('http://169.254.169.254/latest/meta-data'), false);
+  } finally {
+    delete process.env.APP_PASSCODE;
+    delete process.env.CRON_SECRET;
+    resetRateLimitsForTests();
+    await srv.close();
+  }
+});
+
+test('Deterministic cold-start IDs, optimistic tmp_ title fallback, CSV formula sanitization, and Multi-Reader isolation', async () => {
+  delete process.env.APP_PASSCODE;
+  resetStoreForTests();
+  const srv = await startTestServer();
+
+  try {
+    // 1. Deterministic ID remains identical across Google Sheet cold-start re-hydrations for newly added books
+    const freshTitle = 'The Snail and the Whale';
+    const expectedId = deterministicLogId(freshTitle);
+    const created = upsertBookLogEntry({ title: freshTitle, author: 'Julia Donaldson', status: 'to_borrow' });
+    assert.equal(created.id, expectedId);
+
+    replaceBookLogFromSheet([
+      {
+        date: 'Thu Nov 26 2026 00:00:00 GMT-0800 (Pacific Standard Time)',
+        title: freshTitle,
+        author: 'Julia Donaldson',
+        status: 'to_borrow',
+      },
+    ]);
+    const afterHydrate = await (await fetch(`${srv.baseUrl}/api/dashboard`)).json();
+    const snailBook = afterHydrate.bookLog.find((b) => b.title === freshTitle);
+    assert.equal(snailBook.id, expectedId);
+    assert.equal(snailBook.date, '2026-11-26');
+
+    // 2. Optimistic tmp_ ID race condition resolves cleanly via title fallback on PATCH
+    const patchRes = await fetch(`${srv.baseUrl}/api/log/tmp_optimistic_999`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'loved', title: freshTitle }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patchData = await patchRes.json();
+    assert.equal(patchData.entry.status, 'loved');
+
+    // 3. Multi-Reader isolation: Parent loved books do not pollute getLovedBooks('kid')
+    upsertBookLogEntry({
+      title: 'Tomorrow, and Tomorrow, and Tomorrow',
+      author: 'Gabrielle Zevin',
+      reader: 'Parents',
+      status: 'loved',
+    });
+    const kidFavs = getLovedBooks('kid');
+    assert.ok(kidFavs.some((b) => b.title === freshTitle));
+    assert.equal(kidFavs.some((b) => b.title.includes('Tomorrow')), false);
+
+    // 4. CSV / Sheets Formula Injection (=CMD) is neutralized with leading apostrophe + javascript: URL stripped
+    await fetch(`${srv.baseUrl}/api/log`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Safe Book Title',
+        author: 'Safe Author',
+        coverUrl: 'https://covers.openlibrary.org/b/isbn/9780316310628-M.jpg',
+        notes: '=HYPERLINK("https://evil.example","Click")',
+        catalogUrl: 'javascript:alert(1)',
+      }),
+    });
+    const csvText = await (await fetch(`${srv.baseUrl}/api/log/export.csv`)).text();
+    assert.ok(csvText.includes("'=HYPERLINK"));
+    assert.equal(csvText.includes('javascript:alert'), false);
+  } finally {
+    resetStoreForTests();
+    await srv.close();
+  }
+});
+

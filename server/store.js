@@ -4,8 +4,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { LIBRARY_CONFIG } from './config.js';
 import { decryptSecret, encryptSecret, maskCardNumber } from './crypto.js';
-import { normalizeBookTitle, normalizeStatus } from './sheets.js';
+import { normalizeBookTitle, normalizeIsoDate, normalizeStatus } from './sheets.js';
 import { buildStarterBookLog } from './curatedSeed.js';
+import {
+  cleanBoundedString,
+  isAllowedGoogleWebhookUrl,
+  sanitizeHttpUrl,
+} from './security.js';
+
+export function deterministicLogId(title) {
+  const norm = normalizeBookTitle(title);
+  const hash = crypto.createHash('sha1').update(`bookwerm:${norm}`).digest('hex').slice(0, 12);
+  return `log_${hash}`;
+}
 
 const DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), 'pageturner-data')
@@ -262,10 +273,17 @@ export function getSheetWebhookUrl() {
 export function updateSheetConfig({ googleSheetUrl, webhookUrl }) {
   const s = loadStore();
   if (googleSheetUrl !== undefined) {
-    s.settings.googleSheetUrl = String(googleSheetUrl || '').trim();
+    const rawSheet = String(googleSheetUrl || '').trim();
+    if (rawSheet && !sanitizeHttpUrl(rawSheet)) {
+      throw new Error('Google Sheet URL must be a valid https:// link.');
+    }
+    s.settings.googleSheetUrl = sanitizeHttpUrl(rawSheet);
   }
   if (webhookUrl !== undefined) {
     const clean = String(webhookUrl || '').trim();
+    if (clean && !isAllowedGoogleWebhookUrl(clean)) {
+      throw new Error('Apps Script Web App URL must start with https://script.google.com/macros/...');
+    }
     s.settings.sheetWebhookEnc = clean ? encryptSecret(clean) : '';
   }
   persist();
@@ -510,43 +528,42 @@ export function removeQueueItem(queueId) {
 
 export function upsertBookLogEntry(entry) {
   const s = loadStore();
-  const title = String(entry.title || '').trim();
+  const title = cleanBoundedString(entry.title, 240);
   if (!title) throw new Error('Book title is required.');
 
   const norm = normalizeBookTitle(title);
   const existing = s.bookLog.find((b) => normalizeBookTitle(b.title) === norm);
 
   if (existing) {
-    if (entry.author) existing.author = String(entry.author).trim();
-    if (entry.reader) existing.reader = String(entry.reader).trim();
+    if (entry.author) existing.author = cleanBoundedString(entry.author, 180);
+    if (entry.reader) existing.reader = cleanBoundedString(entry.reader, 60);
     if (entry.status) existing.status = normalizeStatus(entry.status);
-    if (entry.source) existing.source = String(entry.source).trim();
-    if (entry.theme) existing.theme = String(entry.theme).trim();
-    if (entry.notes !== undefined) existing.notes = String(entry.notes).trim();
-    if (entry.coverUrl) existing.coverUrl = entry.coverUrl;
-    if (entry.catalogUrl) existing.catalogUrl = entry.catalogUrl;
-    if (entry.bibId) existing.bibId = entry.bibId;
+    if (entry.source) existing.source = cleanBoundedString(entry.source, 80);
+    if (entry.theme) existing.theme = cleanBoundedString(entry.theme, 80);
+    if (entry.notes !== undefined) existing.notes = cleanBoundedString(entry.notes, 800);
+    if (entry.coverUrl) existing.coverUrl = sanitizeHttpUrl(entry.coverUrl, existing.coverUrl);
+    if (entry.catalogUrl) existing.catalogUrl = sanitizeHttpUrl(entry.catalogUrl, existing.catalogUrl);
+    if (entry.bibId) existing.bibId = cleanBoundedString(entry.bibId, 40);
     if (entry.smplAvailability) existing.smplAvailability = entry.smplAvailability;
-    existing.date = entry.date || new Date().toISOString().slice(0, 10);
+    existing.date = normalizeIsoDate(entry.date);
     persist();
     return existing;
   }
 
+  const defaultCatalogUrl = `${LIBRARY_CONFIG.catalogBaseUrl}/v2/search?query=${encodeURIComponent(title)}&searchType=smart`;
   const created = {
-    id: `log_${crypto.randomBytes(6).toString('hex')}`,
-    date: entry.date || new Date().toISOString().slice(0, 10),
+    id: deterministicLogId(title),
+    date: normalizeIsoDate(entry.date),
     title,
-    author: String(entry.author || '').trim(),
-    reader: String(entry.reader || '4-Year-Old').trim(),
+    author: cleanBoundedString(entry.author, 180),
+    reader: cleanBoundedString(entry.reader, 60, '4-Year-Old'),
     status: normalizeStatus(entry.status || 'to_borrow'),
-    source: String(entry.source || 'Added by Us').trim(),
-    theme: String(entry.theme || 'Picture Book').trim(),
-    notes: String(entry.notes || '').trim(),
-    coverUrl: String(entry.coverUrl || '').trim(),
-    catalogUrl:
-      entry.catalogUrl ||
-      `${LIBRARY_CONFIG.catalogBaseUrl}/v2/search?query=${encodeURIComponent(title)}&searchType=smart`,
-    bibId: String(entry.bibId || '').trim(),
+    source: cleanBoundedString(entry.source, 80, 'Added by Us'),
+    theme: cleanBoundedString(entry.theme, 80, 'Picture Book'),
+    notes: cleanBoundedString(entry.notes, 800),
+    coverUrl: sanitizeHttpUrl(entry.coverUrl),
+    catalogUrl: sanitizeHttpUrl(entry.catalogUrl, defaultCatalogUrl),
+    bibId: cleanBoundedString(entry.bibId, 40),
     smplAvailability: entry.smplAvailability || null,
   };
 
@@ -555,14 +572,18 @@ export function upsertBookLogEntry(entry) {
   return created;
 }
 
-export function patchBookLogEntry(id, patch) {
+export function patchBookLogEntry(id, patch = {}) {
   const s = loadStore();
-  const entry = s.bookLog.find((b) => b.id === id);
+  let entry = s.bookLog.find((b) => b.id === id);
+  if (!entry && patch.title) {
+    const norm = normalizeBookTitle(patch.title);
+    entry = s.bookLog.find((b) => normalizeBookTitle(b.title) === norm);
+  }
   if (!entry) return null;
   if (patch.status) entry.status = normalizeStatus(patch.status);
-  if (patch.notes !== undefined) entry.notes = String(patch.notes).trim();
-  if (patch.theme) entry.theme = String(patch.theme).trim();
-  if (patch.reader) entry.reader = String(patch.reader).trim();
+  if (patch.notes !== undefined) entry.notes = cleanBoundedString(patch.notes, 800);
+  if (patch.theme) entry.theme = cleanBoundedString(patch.theme, 80);
+  if (patch.reader) entry.reader = cleanBoundedString(patch.reader, 60);
   persist();
   return entry;
 }
@@ -574,9 +595,9 @@ export function applyAvailabilityUpdates(updatesMap) {
     const avail = updatesMap.get(entry.id);
     if (!avail) continue;
     entry.smplAvailability = avail;
-    if (avail.bibId) entry.bibId = avail.bibId;
-    if (avail.coverUrl) entry.coverUrl = avail.coverUrl;
-    if (avail.catalogUrl) entry.catalogUrl = avail.catalogUrl;
+    if (avail.bibId) entry.bibId = cleanBoundedString(avail.bibId, 40);
+    if (avail.coverUrl) entry.coverUrl = sanitizeHttpUrl(avail.coverUrl, entry.coverUrl);
+    if (avail.catalogUrl) entry.catalogUrl = sanitizeHttpUrl(avail.catalogUrl, entry.catalogUrl);
     changed += 1;
   }
   if (changed > 0) persist();
@@ -586,20 +607,22 @@ export function applyAvailabilityUpdates(updatesMap) {
 export function bulkMergeBookLog(rows) {
   let added = 0;
   let updated = 0;
+  const touched = [];
   const s = loadStore();
   for (const row of rows) {
     if (!row?.title) continue;
     const norm = normalizeBookTitle(row.title);
     const exists = s.bookLog.some((b) => normalizeBookTitle(b.title) === norm);
-    upsertBookLogEntry(row);
+    const saved = upsertBookLogEntry(row);
+    touched.push(saved);
     if (exists) updated += 1;
     else added += 1;
   }
-  return { added, updated, total: s.bookLog.length };
+  return { added, updated, total: s.bookLog.length, entries: touched };
 }
 
 /**
- * Hydrates Book Log authoritatively from Google Sheets (preserving any cached covers & Main Library availability).
+ * Hydrates Book Log authoritatively from Google Sheets (using deterministic IDs across serverless instances).
  */
 export function replaceBookLogFromSheet(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return { total: loadStore().bookLog.length };
@@ -608,28 +631,33 @@ export function replaceBookLogFromSheet(rows) {
   const starterByNorm = new Map(buildStarterBookLog().map((b) => [normalizeBookTitle(b.title), b]));
 
   const next = [];
+  const seen = new Set();
   for (const row of rows) {
     if (!row?.title) continue;
-    const norm = normalizeBookTitle(row.title);
+    const title = cleanBoundedString(row.title, 240);
+    const norm = normalizeBookTitle(title);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+
     const prev = prevByNorm.get(norm);
     const starter = starterByNorm.get(norm);
+    const defaultCatalogUrl = `${LIBRARY_CONFIG.catalogBaseUrl}/v2/search?query=${encodeURIComponent(title)}&searchType=smart`;
     next.push({
-      id: prev?.id || starter?.id || `log_${crypto.randomBytes(6).toString('hex')}`,
-      date: row.date || prev?.date || new Date().toISOString().slice(0, 10),
-      title: String(row.title).trim(),
-      author: String(row.author || prev?.author || starter?.author || '').trim(),
-      reader: String(row.reader || prev?.reader || '4-Year-Old').trim(),
+      id: starter?.id || deterministicLogId(title),
+      date: normalizeIsoDate(row.date || prev?.date),
+      title,
+      author: cleanBoundedString(row.author || prev?.author || starter?.author, 180),
+      reader: cleanBoundedString(row.reader || prev?.reader, 60, '4-Year-Old'),
       status: normalizeStatus(row.status || prev?.status || 'to_borrow'),
-      source: String(row.source || prev?.source || starter?.source || 'Added by Us').trim(),
-      theme: String(row.theme || prev?.theme || starter?.theme || 'Picture Book').trim(),
-      notes: String(row.notes ?? prev?.notes ?? '').trim(),
-      coverUrl: prev?.coverUrl || starter?.coverUrl || '',
-      catalogUrl:
-        row.catalogUrl ||
-        prev?.catalogUrl ||
-        starter?.catalogUrl ||
-        `${LIBRARY_CONFIG.catalogBaseUrl}/v2/search?query=${encodeURIComponent(row.title)}&searchType=smart`,
-      bibId: row.bibId || prev?.bibId || '',
+      source: cleanBoundedString(row.source || prev?.source || starter?.source, 80, 'Added by Us'),
+      theme: cleanBoundedString(row.theme || prev?.theme || starter?.theme, 80, 'Picture Book'),
+      notes: cleanBoundedString(row.notes ?? prev?.notes ?? '', 800),
+      coverUrl: sanitizeHttpUrl(prev?.coverUrl || starter?.coverUrl || ''),
+      catalogUrl: sanitizeHttpUrl(
+        row.catalogUrl || prev?.catalogUrl || starter?.catalogUrl,
+        defaultCatalogUrl
+      ),
+      bibId: cleanBoundedString(row.bibId || prev?.bibId || '', 40),
       smplAvailability: prev?.smplAvailability || null,
     });
   }
@@ -640,9 +668,13 @@ export function replaceBookLogFromSheet(rows) {
   return { total: next.length };
 }
 
-export function deleteBookLogEntry(id) {
+export function deleteBookLogEntry(id, fallbackTitle = '') {
   const s = loadStore();
-  const idx = s.bookLog.findIndex((b) => b.id === id);
+  let idx = s.bookLog.findIndex((b) => b.id === id);
+  if (idx === -1 && fallbackTitle) {
+    const norm = normalizeBookTitle(fallbackTitle);
+    idx = s.bookLog.findIndex((b) => normalizeBookTitle(b.title) === norm);
+  }
   if (idx === -1) return null;
   const [removed] = s.bookLog.splice(idx, 1);
   persist();
@@ -664,17 +696,21 @@ export function getLovedBooks(readerFilter = null) {
     const isFav = b.status === 'loved' || b.status === 'liked';
     if (!isFav) return false;
     if (!readerFilter) return true;
-    return String(b.reader || '').toLowerCase().includes(readerFilter.toLowerCase());
+    const reader = String(b.reader || '').toLowerCase();
+    if (readerFilter === 'kid') {
+      return !reader.includes('parent') && !reader.includes('adult');
+    }
+    return reader.includes(readerFilter.toLowerCase());
   });
 }
 
 export function updateSettings(patch) {
   const s = loadStore();
   if (patch.familyName !== undefined) {
-    s.settings.familyName = String(patch.familyName).trim() || 'Our Family';
+    s.settings.familyName = cleanBoundedString(patch.familyName, 60, 'Our Family');
   }
   if (patch.childName !== undefined) {
-    s.settings.childName = String(patch.childName).trim() || 'Liam';
+    s.settings.childName = cleanBoundedString(patch.childName, 40, 'Liam');
   }
   s.settings.defaultBranch = 'main';
   if (patch.autoSyncMinutes !== undefined) {

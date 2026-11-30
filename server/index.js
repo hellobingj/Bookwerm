@@ -291,7 +291,7 @@ export function createApp() {
   app.use(cookieParser());
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, app: 'PageTurner', library: LIBRARY_CONFIG.name, vercel: Boolean(process.env.VERCEL) });
+    res.json({ ok: true, app: 'Bookwerm', library: LIBRARY_CONFIG.name, vercel: Boolean(process.env.VERCEL) });
   });
 
   // Scheduled Monthly New-Book Scout endpoint (triggered automatically by vercel.json Cron)
@@ -730,7 +730,7 @@ export function createApp() {
   app.get('/api/log/export.csv', (_req, res) => {
     const csv = exportBookLogCsv(getStore().bookLog);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="pageturner-book-log.csv"');
+    res.setHeader('Content-Disposition', 'attachment; filename="bookwerm-book-log.csv"');
     res.send(csv);
   });
 
@@ -804,7 +804,7 @@ if (isMain) {
   const app = createApp();
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PageTurner (San Mateo Main Library) running on http://localhost:${PORT}`);
+    console.log(`Bookwerm (San Mateo Main Library) running on http://localhost:${PORT}`);
   });
 
   const store = getStore();

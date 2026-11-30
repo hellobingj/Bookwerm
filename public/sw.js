@@ -1,5 +1,5 @@
-const CACHE_NAME = 'pageturner-shell-v2';
-const SHELL_ASSETS = ['/', '/styles.css', '/app.js', '/manifest.webmanifest', '/icons/icon.jpg'];
+const CACHE_NAME = 'bookwerm-shell-v3';
+const SHELL_ASSETS = ['/', '/styles.css', '/app.js', '/manifest.webmanifest', '/icons/icon.jpg?v=2'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

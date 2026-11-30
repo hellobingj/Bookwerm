@@ -1,4 +1,4 @@
-# PageTurner
+# Bookwerm
 
 A mobile-first Progressive Web App (PWA) for discovering high-signal children's books, checking real-time public library shelf availability, placing **1-click batch holds**, and managing quick **Grab & Go** pickup—backed by **Google Sheets** and deployed for **$0/month** on **Vercel Serverless**.
 
@@ -10,7 +10,7 @@ Borrowing picture books from a local library usually has two friction points:
 1. **Discovery fatigue** — sorting through thousands of titles to avoid duds and consistently find engaging books.
 2. **Checkout friction** — checking shelf availability one title at a time, placing individual holds, and tracking what's actually ready for pickup.
 
-PageTurner connects a curated reading log directly to the **BiblioCommons v2 Gateway API** (configured out of the box for San Mateo Main Library, adaptable to any BiblioCommons library system) so you can maintain a vetted wishlist, see what's physically on the shelf right now, batch-reserve in one tap, and walk in for pickup.
+Bookwerm connects a curated reading log directly to the **BiblioCommons v2 Gateway API** (configured out of the box for San Mateo Main Library, adaptable to any BiblioCommons library system) so you can maintain a vetted wishlist, see what's physically on the shelf right now, batch-reserve in one tap, and walk in for pickup.
 
 ---
 
@@ -88,4 +88,4 @@ Run the test suite:
 npm test
 ```
 
-Without library credentials configured, PageTurner starts cleanly in **Demo Mode** so you can explore the full UI, Book Log, live catalog discovery, and Grab & Go workflow locally.
+Without library credentials configured, Bookwerm starts cleanly in **Demo Mode** so you can explore the full UI, Book Log, live catalog discovery, and Grab & Go workflow locally.

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   PageTurner — San Mateo Main Library Family App Frontend (V2 Discovery)
+   Bookwerm — San Mateo Main Library Family App Frontend (V2 Discovery)
    ========================================================================== */
 
 const state = {
@@ -2207,7 +2207,7 @@ async function init() {
     await loadDashboard();
   } catch (err) {
     if (err.message !== 'Family passcode required') {
-      showToast('Unable to connect to PageTurner server.');
+      showToast('Unable to connect to Bookwerm server.');
     }
   }
 }

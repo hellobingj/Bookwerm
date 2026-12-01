@@ -35,6 +35,7 @@ import {
   replaceBookLogFromSheet,
   replaceCardHolds,
   sanitizeCard,
+  sanitizeCoverUrl,
   toggleHoldGrabbed,
   updateCardSyncMeta,
   updateHoldStatus,
@@ -54,11 +55,13 @@ import {
   getAwardFeed,
   getBookExplorerDetails,
   getBooksLikeSeed,
+  getNewFinds,
   getPickedForChild,
 } from './discoveryEngine.js';
 import {
   deleteEntryFromSheetWebhook,
   exportBookLogCsv,
+  normalizeBookTitle,
   parseBookLogCsv,
   pullFromSheetWebhook,
   pushEntryToSheetWebhook,
@@ -128,6 +131,7 @@ async function placeSingleHold({
       author: record.author,
       reader: reader || '4-Year-Old',
       status: 'on_hold',
+      source: 'Hold Shelf',
       coverUrl: record.coverUrl,
       catalogUrl: record.catalogUrl,
       bibId: record.bibId,
@@ -157,7 +161,7 @@ async function placeSingleHold({
     return {
       ok: true,
       mode: 'demo',
-      message: `Reserved “${newHold.title}” for San Mateo Main Library pickup!`,
+      message: `Placed hold on “${newHold.title}” for San Mateo Main Library pickup!`,
       hold: newHold,
     };
   }
@@ -221,7 +225,7 @@ async function placeSingleHold({
     return {
       ok: true,
       mode: 'live',
-      message: `Reserved “${newHold.title}” at San Mateo Main Library!`,
+      message: `Placed hold on “${newHold.title}” at San Mateo Main Library!`,
       hold: newHold,
     };
   } catch (err) {
@@ -243,7 +247,7 @@ async function placeSingleHold({
 async function ensureCloudHydrated({ forceSheet = false } = {}) {
   const store = getStore();
 
-  // 1. Hydrate Book Log from Google Sheet if webhook configured and stale (> 5 min)
+  // 1. Hydrate Book Pile & Milestones from Google Sheet if webhook configured and stale (> 5 min)
   const webhookUrl = getSheetWebhookUrl();
   if (webhookUrl) {
     const lastSheet = store.settings.lastSheetSyncAt ? new Date(store.settings.lastSheetSyncAt).getTime() : 0;
@@ -252,7 +256,7 @@ async function ensureCloudHydrated({ forceSheet = false } = {}) {
         const rows = await pullFromSheetWebhook(webhookUrl);
         if (rows.length > 0) replaceBookLogFromSheet(rows);
       } catch {
-        // Keep cached/starter bookLog if sheet is momentarily unreachable
+        // Keep cached bookLog if sheet is momentarily unreachable
       }
     }
   }
@@ -267,7 +271,7 @@ async function ensureCloudHydrated({ forceSheet = false } = {}) {
   }
 }
 
-async function executeMonthlyScout(maxAdd = 8) {
+async function executeMonthlyScout(maxAdd = 6) {
   await ensureCloudHydrated({ forceSheet: true });
   const store = getStore();
   const discovered = await runMonthlyNewBookScout({
@@ -279,7 +283,7 @@ async function executeMonthlyScout(maxAdd = 8) {
   const webhookUrl = getSheetWebhookUrl();
 
   for (const item of discovered) {
-    const saved = upsertBookLogEntry(item);
+    const saved = upsertBookLogEntry({ ...item, source: 'From New Finds' });
     addedEntries.push(saved);
     if (webhookUrl) {
       await pushEntryToSheetWebhook(webhookUrl, saved).catch(() => {});
@@ -302,7 +306,7 @@ export function createApp() {
     res.json({ ok: true, app: 'Bookwerm', library: LIBRARY_CONFIG.name, vercel: Boolean(process.env.VERCEL) });
   });
 
-  // Scheduled Monthly New-Book Scout endpoint (triggered automatically by vercel.json Cron)
+  // Legacy Cron endpoint (only runs if user explicitly enabled autoScoutMonthly; New Finds now lives in Discover!)
   app.get('/api/cron/monthly-scout', async (req, res) => {
     const expected = process.env.CRON_SECRET?.trim();
     const authHeader = String(req.headers.authorization || '');
@@ -318,6 +322,10 @@ export function createApp() {
       return res.status(401).json({ error: 'Unauthorized cron request' });
     }
     try {
+      const store = getStore();
+      if (!store.settings.autoScoutMonthly) {
+        return res.json({ ok: true, skipped: true, addedCount: 0 });
+      }
       const outcome = await executeMonthlyScout(6);
       return res.json({ ok: true, ...outcome });
     } catch (err) {
@@ -356,8 +364,15 @@ export function createApp() {
     const readyCount = enrichedHolds.filter((h) => h.status === 'ready' && !h.grabbed).length;
     const transitCount = enrichedHolds.filter((h) => h.status === 'in_transit').length;
     const waitingCount = enrichedHolds.filter((h) => h.status === 'waiting' || h.status === 'paused').length;
-    const toBorrowCount = store.bookLog.filter((b) => b.status === 'to_borrow').length;
-    const lovedCount = store.bookLog.filter((b) => b.status === 'loved' || b.status === 'liked').length;
+    const pileCount = store.bookLog.filter((b) => b.status === 'to_borrow').length;
+    const checkedOutCount = store.bookLog.filter((b) => b.status === 'checked_out').length;
+    const finishedStatuses = new Set(['loved', 'liked', 'skip', 'read']);
+    const finishedCount = store.bookLog.filter(
+      (b) => finishedStatuses.has(b.status) && !/parent|adult/i.test(b.reader || '')
+    ).length;
+    const lovedCount = store.bookLog.filter(
+      (b) => (b.status === 'loved' || b.status === 'liked') && !/parent|adult/i.test(b.reader || '')
+    ).length;
     const onShelfAtMainCount = store.bookLog.filter(
       (b) => b.status === 'to_borrow' && b.smplAvailability?.status === 'on_shelf_main'
     ).length;
@@ -380,7 +395,10 @@ export function createApp() {
         readyCount,
         transitCount,
         waitingCount,
-        toBorrowCount,
+        pileCount,
+        toBorrowCount: pileCount,
+        checkedOutCount,
+        finishedCount,
         lovedCount,
         onShelfAtMainCount,
         logCount: store.bookLog.length,
@@ -413,6 +431,18 @@ export function createApp() {
       feedId: String(feed),
       mainOnly: mainOnly === 'true',
       hideRead: hideRead !== 'false',
+      logMap: getBookLogMap(),
+    });
+    res.json(data);
+  });
+
+  // "New Finds" — Fresh children's picture book arrivals at San Mateo Main Library
+  app.get('/api/catalog/new-finds', async (req, res) => {
+    const { mainOnly = 'true', hideRead = 'true', page = '1' } = req.query;
+    const data = await getNewFinds({
+      mainOnly: mainOnly !== 'false',
+      hideRead: hideRead !== 'false',
+      page: Number(page) || 1,
       logMap: getBookLogMap(),
     });
     res.json(data);
@@ -575,9 +605,19 @@ export function createApp() {
     });
   });
 
-  app.patch('/api/holds/:id/grab', (req, res) => {
+  app.patch('/api/holds/:id/grab', async (req, res) => {
     const hold = toggleHoldGrabbed(req.params.id, req.body?.grabbed);
     if (!hold) return res.status(404).json({ error: 'Hold not found' });
+    if (hold.grabbed) {
+      const webhookUrl = getSheetWebhookUrl();
+      if (webhookUrl) {
+        const norm = normalizeBookTitle(hold.title);
+        const entry = getStore().bookLog.find((b) => normalizeBookTitle(b.title) === norm);
+        if (entry) {
+          await pushEntryToSheetWebhook(webhookUrl, entry).catch(() => {});
+        }
+      }
+    }
     res.json({ ok: true, hold });
   });
 
@@ -629,8 +669,32 @@ export function createApp() {
   });
 
   // =========================================================================
-  // Family Book Log, Live San Mateo Availability Check & Monthly Scout
+  // Book Pile, Milestones, Covers & Shelf Availability
   // =========================================================================
+
+  // Direct <img> cover resolver for books hydrated from Google Sheets or Holds without a stored coverUrl
+  app.get('/api/covers/image', async (req, res) => {
+    const { title = '', author = '', logId = '' } = req.query;
+    if (!title) return res.status(404).end();
+    const found = await resolveVerifiedCover({
+      title: String(title),
+      author: String(author),
+      candidateUrls: [],
+    });
+    const cleanUrl = sanitizeCoverUrl(found.url || '');
+    if (!cleanUrl) return res.status(404).end();
+
+    if (logId) {
+      const store = getStore();
+      const entry = store.bookLog.find((b) => b.id === String(logId));
+      if (entry && !entry.coverUrl) {
+        entry.coverUrl = cleanUrl;
+        upsertBookLogEntry(entry);
+      }
+    }
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    return res.redirect(302, cleanUrl);
+  });
 
   // Self-healing cover endpoint: checks multi-source cascade and caches verified cover back into Book Log
   app.get('/api/covers/resolve', async (req, res) => {
@@ -641,15 +705,16 @@ export function createApp() {
       author: String(author),
       candidateUrls: [],
     });
-    if (found.url && logId) {
+    const cleanUrl = sanitizeCoverUrl(found.url || '');
+    if (cleanUrl && logId) {
       const store = getStore();
       const entry = store.bookLog.find((b) => b.id === String(logId));
       if (entry) {
-        entry.coverUrl = found.url;
+        entry.coverUrl = cleanUrl;
         upsertBookLogEntry(entry);
       }
     }
-    res.json({ ok: Boolean(found.url), url: found.url, source: found.source });
+    res.json({ ok: Boolean(cleanUrl), url: cleanUrl, source: found.source });
   });
 
   app.post('/api/log', async (req, res) => {

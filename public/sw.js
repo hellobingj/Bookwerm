@@ -1,5 +1,5 @@
-const CACHE_NAME = 'bookwerm-shell-v7';
-const SHELL_ASSETS = ['/', '/styles.css?v=7', '/app.js?v=7', '/manifest.webmanifest', '/icons/icon.jpg?v=6'];
+const CACHE_NAME = 'bookwerm-shell-v8';
+const SHELL_ASSETS = ['/', '/styles.css?v=8', '/app.js?v=8', '/manifest.webmanifest', '/icons/icon.jpg?v=6'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -21,11 +21,14 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/')) return;
+  // Never intercept cross-origin book covers/fonts or dynamic API calls
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
+  if (event.request.method !== 'GET') return;
+
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        if (event.request.method === 'GET' && res.ok) {
+        if (res.ok) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
         }

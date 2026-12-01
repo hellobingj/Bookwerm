@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Bookwerm — San Mateo Main Library Grab &amp; Go</title>
+    <title>Bookwerm — Discover, Book Pile, Hold Shelf &amp; Milestones</title>
     <meta
       name="description"
-      content="Bookwerm: curated kids book log (NYT, B&N, Caldecott), monthly new-book scout, 1-click San Mateo Main Library holds, and Grab & Go pickup dashboard."
+      content="Bookwerm: discover award-winning kids books, build your Book Pile, place 1-click library holds, and unlock cute reading Milestones."
     />
     <meta name="theme-color" content="#FAF7F2" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -21,7 +21,7 @@
       href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/styles.css?v=7" />
+    <link rel="stylesheet" href="/styles.css?v=8" />
   </head>
   <body>
     <!-- Family Passcode Gate -->
@@ -29,7 +29,7 @@
       <div class="lock-card">
         <img src="/icons/icon.jpg?v=6" alt="Bookwerm logo" class="lock-logo" />
         <h1 id="lock-title">Bookwerm</h1>
-        <p class="lock-subtitle">Enter your private family passcode to open San Mateo Main Library holds.</p>
+        <p class="lock-subtitle">Enter your private family passcode to open your library holds &amp; Book Pile.</p>
         <form id="passcode-form" class="lock-form">
           <label for="passcode-input" class="sr-only">Family Passcode</label>
           <input
@@ -49,7 +49,7 @@
     <div id="app-shell" class="app-shell">
       <header class="site-header">
         <div class="header-inner">
-          <a href="#grab" class="brand" data-nav="grab" aria-label="Bookwerm Home">
+          <a href="#discover" class="brand" data-nav="discover" aria-label="Bookwerm Home">
             <img src="/icons/icon.jpg?v=6" alt="" class="brand-icon" />
             <div class="brand-text">
               <span class="brand-name">Bookwerm</span>
@@ -57,20 +57,25 @@
             </div>
           </a>
 
+          <!-- 5-Tab Library Lifecycle Navigation (Desktop) -->
           <nav class="desktop-nav" aria-label="Main navigation">
-            <button type="button" class="nav-tab active" data-nav="grab" id="nav-desktop-grab">
-              Grab &amp; Go
-              <span class="nav-badge" id="badge-desktop-ready">0</span>
-            </button>
-            <button type="button" class="nav-tab" data-nav="log" id="nav-desktop-log">
-              Book Log
-              <span class="nav-badge muted" id="badge-desktop-log">0</span>
-            </button>
-            <button type="button" class="nav-tab" data-nav="discover" id="nav-desktop-discover">
+            <button type="button" class="nav-tab active" data-nav="discover" id="nav-desktop-discover">
               Discover
             </button>
+            <button type="button" class="nav-tab" data-nav="pile" id="nav-desktop-pile">
+              Book Pile
+              <span class="nav-badge muted" id="badge-desktop-pile">0</span>
+            </button>
+            <button type="button" class="nav-tab" data-nav="holds" id="nav-desktop-holds">
+              Hold Shelf
+              <span class="nav-badge" id="badge-desktop-ready">0</span>
+            </button>
+            <button type="button" class="nav-tab" data-nav="milestones" id="nav-desktop-milestones">
+              Milestones
+              <span class="nav-badge muted" id="badge-desktop-milestones">0</span>
+            </button>
             <button type="button" class="nav-tab" data-nav="settings" id="nav-desktop-settings">
-              Card &amp; Sheet
+              Card
             </button>
           </nav>
 
@@ -82,7 +87,7 @@
               title="Sync holds from San Mateo Main Library"
             >
               <span class="sync-icon" aria-hidden="true">↻</span>
-              <span class="sync-label">Sync</span>
+              <span class="sync-label">Sync Holds</span>
             </button>
           </div>
         </div>
@@ -91,250 +96,23 @@
       <div id="preview-banner" class="preview-banner hidden">
         <div class="preview-banner-inner">
           <p>
-            <strong>Preview Mode</strong> — Pick vetted NYT/B&amp;N/Caldecott books in <strong>Book Log</strong>, check
-            live San Mateo Main availability, and connect your card in <strong>Card &amp; Sheet</strong> when ready.
+            <strong>Preview Mode</strong> — Browse <strong>Discover</strong>, save books to your <strong>Book Pile</strong>,
+            and connect your library card in <strong>Card</strong> when ready for live 1-click holds!
           </p>
           <button type="button" class="btn btn-text" data-nav="settings">Connect Card →</button>
         </div>
       </div>
 
       <main class="main-content">
-        <!-- VIEW 1: GRAB & GO PICKUP DASHBOARD -->
-        <section id="view-grab" class="view active" aria-labelledby="grab-heading">
+        <!-- ===================================================================
+             TAB 1: DISCOVER (Find books -> Add to Book Pile or Place Hold)
+             =================================================================== -->
+        <section id="view-discover" class="view active" aria-labelledby="discover-heading">
           <div class="hero-bar">
             <div>
-              <h1 id="grab-heading" class="page-title">Grab &amp; Go Pickup</h1>
-              <p id="grab-subtitle" class="page-subtitle">Checking your San Mateo Main Library hold shelf…</p>
-            </div>
-            <div class="hero-actions">
-              <button type="button" id="btn-quick-pick" class="btn btn-primary" data-nav="log">
-                Pick Books to Reserve
-              </button>
-            </div>
-          </div>
-
-          <div id="main-library-banner" class="main-branch-banner" aria-label="San Mateo Main Library live status"></div>
-
-          <div class="section-block">
-            <div class="section-header">
-              <h2 class="section-title">Ready on the Hold Shelf</h2>
-              <div class="section-meta-group">
-                <span id="ready-count-label" class="section-meta"></span>
-                <span id="last-synced-text" class="meta-caption"></span>
-              </div>
-            </div>
-            <div id="ready-holds-container" class="holds-stack"></div>
-          </div>
-
-          <div class="section-block">
-            <div class="section-header">
-              <h2 class="section-title">On the Way &amp; Waiting</h2>
-              <span id="waiting-count-label" class="section-meta"></span>
-            </div>
-            <div id="waiting-holds-container" class="waiting-grid"></div>
-          </div>
-        </section>
-
-        <!-- VIEW 2: CURATED BOOK LOG (SELECT -> CHECK MAIN LIBRARY -> 1-CLICK RESERVE + MONTHLY SCOUT) -->
-        <section id="view-log" class="view" aria-labelledby="log-heading">
-          <div class="hero-bar">
-            <div>
-              <h1 id="log-heading" class="page-title">Family Book Log</h1>
-              <p id="log-subtitle-text" class="page-subtitle">
-                Vetted picks from NYT, B&amp;N, Caldecott &amp; Liam’s favorites. Tap any book or author to explore
-                series &amp; read-alikes, or select books to 1-click reserve!
-              </p>
-            </div>
-            <div class="hero-actions log-top-actions">
-              <button type="button" id="btn-check-main-avail" class="btn btn-primary btn-sm">
-                Check Main Library
-              </button>
-              <button type="button" id="btn-run-scout" class="btn btn-secondary btn-sm">
-                ✦ Scout New Books
-              </button>
-            </div>
-          </div>
-
-          <!-- Monthly Scout & Sheet Strip -->
-          <div class="scout-status-bar">
-            <div class="scout-status-left">
-              <span class="tag tag-shelf">Auto-Scouts Monthly</span>
-              <span id="scout-meta-text" class="meta-caption">
-                Automatically looks up vetted new picture books every month for your Book Log.
-              </span>
-            </div>
-            <div class="scout-status-actions">
-              <a
-                id="log-open-sheet-btn"
-                class="btn btn-ghost btn-sm hidden"
-                href="#"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Google Sheet ↗
-              </a>
-              <button type="button" id="btn-sync-sheet-top" class="btn btn-ghost btn-sm">↻ Sync Sheet</button>
-              <a href="/api/log/export.csv" class="btn btn-ghost btn-sm" download="bookwerm-book-log.csv">CSV</a>
-            </div>
-          </div>
-
-          <!-- Collapsible Live Search-to-Add Book Picker -->
-          <details class="card-surface add-book-drawer" id="add-book-drawer">
-            <summary class="drawer-summary">
-              <span><strong>+ Search, Scan ISBN &amp; Add a Book</strong> (kids &amp; parent reads)</span>
-            </summary>
-
-            <div class="drawer-form">
-              <div class="autocomplete-bar">
-                <div class="autocomplete-input-wrap autocomplete-input-with-scan">
-                  <label for="log-search-input" class="sr-only">Search book title, series, author, or ISBN</label>
-                  <input
-                    id="log-search-input"
-                    type="search"
-                    placeholder="Type a title, series, author, or 13-digit ISBN…"
-                    autocomplete="off"
-                  />
-                  <button
-                    type="button"
-                    id="btn-scan-isbn"
-                    class="btn btn-secondary btn-sm scan-isbn-btn"
-                    title="Scan back-cover ISBN barcode with camera"
-                  >
-                    📷 Scan ISBN
-                  </button>
-                  <input
-                    id="isbn-camera-input"
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    class="hidden"
-                  />
-                </div>
-                <div class="autocomplete-reader-wrap">
-                  <label for="log-picker-reader" class="sr-only">Reader</label>
-                  <select id="log-picker-reader" title="Who is this book for?">
-                    <option value="4-Year-Old" id="opt-picker-child">For: Liam (Kids)</option>
-                    <option value="Parents">For: Parents / Adults</option>
-                  </select>
-                </div>
-                <div class="autocomplete-status-wrap">
-                  <label for="log-picker-status" class="sr-only">Save status</label>
-                  <select id="log-picker-status" title="How to save selected books">
-                    <option value="to_borrow">Save as: To Borrow</option>
-                    <option value="loved">Save as: Loved ❤️</option>
-                    <option value="liked">Save as: Liked 👍</option>
-                    <option value="read">Save as: Already Read</option>
-                  </select>
-                </div>
-              </div>
-
-              <div id="log-search-results" class="autocomplete-results">
-                <p class="meta-caption">
-                  Start typing or tap <strong>📷 Scan ISBN</strong> to search San Mateo Main Library &amp; add in 1 tap.
-                </p>
-              </div>
-            </div>
-
-            <details class="manual-fallback-box">
-              <summary class="meta-caption manual-summary">
-                Can’t find a title or want to bulk-paste a CSV list?
-              </summary>
-              <form id="log-add-form" class="drawer-form" style="margin-top:10px;">
-                <div class="log-form-grid">
-                  <div class="field">
-                    <label for="log-title">Exact book title</label>
-                    <input id="log-title" type="text" placeholder="e.g. Room on the Broom" required />
-                  </div>
-                  <div class="field">
-                    <label for="log-author">Author (optional)</label>
-                    <input id="log-author" type="text" placeholder="e.g. Julia Donaldson" />
-                  </div>
-                  <div class="field">
-                    <label for="log-reader">Reader</label>
-                    <select id="log-reader">
-                      <option value="4-Year-Old" id="opt-manual-child">Liam (Kids)</option>
-                      <option value="Parents">Parents / Adults</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="log-status">Status</label>
-                    <select id="log-status">
-                      <option value="to_borrow">To Borrow</option>
-                      <option value="loved">Loved ❤️</option>
-                      <option value="liked">Liked 👍</option>
-                      <option value="read">Already Read</option>
-                      <option value="skip">Didn’t Love 👎</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="log-theme">Theme</label>
-                    <select id="log-theme">
-                      <option value="Funny & Silly">Funny &amp; Silly</option>
-                      <option value="Bedtime & Cozy">Bedtime &amp; Cozy</option>
-                      <option value="Trucks & Things That Go">Trucks &amp; Things That Go</option>
-                      <option value="Animals & Dinos">Animals &amp; Dinos</option>
-                      <option value="Feelings & Kindness">Feelings &amp; Kindness</option>
-                      <option value="Early Graphic Novels">Early Graphic Novels</option>
-                      <option value="Early STEM">Early STEM</option>
-                      <option value="Adult Fiction / Nonfiction">Adult Fiction / Nonfiction</option>
-                      <option value="Picture Book">Picture Book</option>
-                    </select>
-                  </div>
-                </div>
-                <div class="queue-form-footer">
-                  <input id="log-notes" type="text" placeholder="Optional note (e.g. friend recommended this!)" />
-                  <button type="submit" class="btn btn-secondary btn-sm">Add Custom Title</button>
-                </div>
-              </form>
-
-              <form id="csv-import-form" class="bulk-import-box">
-                <label for="csv-import-text" class="meta-caption">
-                  Bulk-paste multiple books (one per line: <code>Title, Author</code>):
-                </label>
-                <textarea
-                  id="csv-import-text"
-                  rows="3"
-                  placeholder="Where the Wild Things Are, Maurice Sendak&#10;Chicka Chicka Boom Boom, Bill Martin Jr."
-                ></textarea>
-                <button type="submit" class="btn btn-secondary btn-sm">Import List</button>
-              </form>
-            </details>
-          </details>
-
-          <!-- Swipeable Filter Bar + Quick Log Filter -->
-          <div class="filter-row log-filter-row">
-            <div class="chip-scroll" id="log-filters" role="group" aria-label="Filter Book Log">
-              <button type="button" class="chip active" data-log-filter="to_borrow">To Borrow</button>
-              <button type="button" class="chip" data-log-filter="on_shelf_main">On Shelf at Main</button>
-              <button type="button" class="chip" data-log-filter="awards">NYT / B&amp;N / Caldecott</button>
-              <button type="button" class="chip" data-log-filter="loved">Loved ❤️</button>
-              <button type="button" class="chip" data-log-filter="parents">Parents</button>
-              <button type="button" class="chip" data-log-filter="scout">Monthly Scout</button>
-              <button type="button" class="chip" data-log-filter="all">All Books</button>
-            </div>
-            <div class="log-filter-right">
-              <input
-                id="log-quick-filter"
-                type="search"
-                class="log-quick-search"
-                placeholder="Filter log…"
-                aria-label="Filter books in your log"
-              />
-              <span id="log-count-caption" class="meta-caption"></span>
-            </div>
-          </div>
-
-          <div id="book-log-list" class="log-cards-stack"></div>
-        </section>
-
-        <!-- VIEW 3: DISCOVER LIVE SAN MATEO SHELVES -->
-        <section id="view-discover" class="view" aria-labelledby="discover-heading">
-          <div class="hero-bar">
-            <div>
-              <h1 id="discover-heading" class="page-title">Discover New Books</h1>
+              <h1 id="discover-heading" class="page-title">Discover Books</h1>
               <p id="discover-hero-subtitle" class="page-subtitle">
-                Curated next reads for Liam, NYT &amp; B&amp;N winners, and librarian read-alikes—tap any book or author
-                to explore series &amp; similar titles.
+                Find great stories at San Mateo Main Library—save favorites to your Book Pile or place a hold right away.
               </p>
             </div>
             <div class="hero-actions">
@@ -357,10 +135,13 @@
                 Picked for Liam
               </button>
               <button type="button" class="mode-tab" data-discover-mode="feeds" role="tab">
-                NYT &amp; B&amp;N Best
+                Award Winners
+              </button>
+              <button type="button" class="mode-tab" data-discover-mode="newfinds" role="tab">
+                New Finds
               </button>
               <button type="button" class="mode-tab" data-discover-mode="aisles" role="tab">
-                Browse Themes
+                Themes
               </button>
               <button type="button" class="mode-tab" data-discover-mode="similar" role="tab">
                 Books Like…
@@ -372,18 +153,25 @@
 
             <div id="panel-foryou" class="mode-panel">
               <p id="foryou-subtitle" class="aisle-subtitle">
-                6 high-confidence unread picks matched to Liam’s ❤️ favorites via children’s librarian lists &amp; award
-                winners—zero spin-off clutter.
+                6 unread books matched to Liam’s ❤️ favorites using children’s librarian lists—tap
+                <strong>+ Book Pile</strong> to save any book you like!
               </p>
             </div>
 
             <div id="panel-feeds" class="mode-panel hidden">
-              <div id="feed-chips" class="chip-scroll" role="group" aria-label="Award and bestseller feeds"></div>
+              <div id="feed-chips" class="chip-scroll" role="group" aria-label="Award and bestseller lists"></div>
               <p id="feed-subtitle" class="aisle-subtitle"></p>
             </div>
 
+            <div id="panel-newfinds" class="mode-panel hidden">
+              <p class="aisle-subtitle">
+                Brand-new children’s picture books newly added to San Mateo Main Library—browse and save the ones you
+                want to borrow!
+              </p>
+            </div>
+
             <div id="panel-aisles" class="mode-panel hidden">
-              <div id="aisle-chips" class="chip-scroll" role="group" aria-label="Curated book aisles"></div>
+              <div id="aisle-chips" class="chip-scroll" role="group" aria-label="Book themes"></div>
               <p id="aisle-subtitle" class="aisle-subtitle"></p>
             </div>
 
@@ -393,7 +181,7 @@
                 <input
                   id="similar-query"
                   type="search"
-                  placeholder="Type a favorite (e.g. Grumpy Monkey, Dragons Love Tacos, Dog Man)…"
+                  placeholder="Type a book your kid loved (e.g. Grumpy Monkey, Dragons Love Tacos, Dog Man)…"
                   autocomplete="off"
                 />
                 <button type="submit" class="btn btn-primary">Find Similar</button>
@@ -429,11 +217,11 @@
                   </select>
                 </div>
                 <div class="control-group">
-                  <label for="search-audience-select">Reader</label>
+                  <label for="search-audience-select">Who is it for?</label>
                   <select id="search-audience-select">
-                    <option value="kids">Kids / Picture Books</option>
+                    <option value="kids">Kids Books</option>
                     <option value="all">All Ages</option>
-                    <option value="adult">Parents / Adults</option>
+                    <option value="adult">Grown-Ups (Mom &amp; Dad)</option>
                   </select>
                 </div>
               </div>
@@ -447,14 +235,14 @@
                 </label>
                 <label class="toggle-pill" for="toggle-hide-read">
                   <input id="toggle-hide-read" type="checkbox" checked />
-                  <span>Hide already read</span>
+                  <span>Hide books we already read</span>
                 </label>
               </div>
 
               <div class="toolbar-right">
                 <span id="discover-source-label" class="meta-caption"></span>
                 <button type="button" id="btn-shuffle-picks" class="btn btn-secondary btn-sm">
-                  ↻ Next 6 Picks
+                  ↻ Show 6 More
                 </button>
               </div>
             </div>
@@ -463,93 +251,341 @@
           <div id="discover-results" class="book-grid"></div>
         </section>
 
-        <!-- VIEW 4: LIBRARY CARD, GOOGLE SHEET BRIDGE & PRIVACY -->
+        <!-- ===================================================================
+             TAB 2: BOOK PILE (Manage ONLY the books YOU saved to borrow next!)
+             =================================================================== -->
+        <section id="view-pile" class="view" aria-labelledby="pile-heading">
+          <div class="hero-bar">
+            <div>
+              <h1 id="pile-heading" class="page-title">Book Pile</h1>
+              <p id="pile-subtitle-text" class="page-subtitle">
+                Books you saved to borrow next. Sort your pile, check what’s on the shelf right now, remove anything you
+                changed your mind on, or select books to place holds!
+              </p>
+            </div>
+            <div class="hero-actions log-top-actions">
+              <button type="button" id="btn-check-main-avail" class="btn btn-secondary btn-sm">
+                Check Shelf Status
+              </button>
+              <button type="button" class="btn btn-primary btn-sm" data-nav="discover">
+                + Browse Discover
+              </button>
+            </div>
+          </div>
+
+          <!-- Search or Scan a Specific Book Directly Into Your Book Pile -->
+          <details class="card-surface add-book-drawer" id="add-book-drawer">
+            <summary class="drawer-summary">
+              <span><strong>+ Search or Scan a Book into Your Pile</strong> (spotted at a bookstore or friend’s house?)</span>
+            </summary>
+
+            <div class="drawer-form">
+              <div class="autocomplete-bar autocomplete-bar-2col">
+                <div class="autocomplete-input-wrap autocomplete-input-with-scan">
+                  <label for="log-search-input" class="sr-only">Search book title, series, author, or ISBN</label>
+                  <input
+                    id="log-search-input"
+                    type="search"
+                    placeholder="Type a title, series, author, or 13-digit ISBN…"
+                    autocomplete="off"
+                  />
+                  <button
+                    type="button"
+                    id="btn-scan-isbn"
+                    class="btn btn-secondary btn-sm scan-isbn-btn"
+                    title="Scan back-cover ISBN barcode with camera"
+                  >
+                    📷 Scan ISBN
+                  </button>
+                  <input
+                    id="isbn-camera-input"
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    class="hidden"
+                  />
+                </div>
+                <div class="autocomplete-reader-wrap">
+                  <label for="log-picker-reader" class="sr-only">Who is this book for?</label>
+                  <select id="log-picker-reader" title="Who is this book for?">
+                    <option value="4-Year-Old" id="opt-picker-child">For: Liam (Kids)</option>
+                    <option value="Parents">For: Grown-Ups (Mom &amp; Dad)</option>
+                  </select>
+                </div>
+              </div>
+
+              <p class="meta-caption" style="margin-top:8px;">
+                <strong>Tip:</strong> Choosing <em>For Grown-Ups</em> lets Mom &amp; Dad save an adult book for the same
+                library pickup without mixing adult books into <span class="js-child-name">Liam</span>’s kid picks or
+                badges.
+              </p>
+
+              <div id="log-search-results" class="autocomplete-results">
+                <p class="meta-caption">
+                  Start typing or tap <strong>📷 Scan ISBN</strong> to search San Mateo Main Library &amp; add to your
+                  Book Pile.
+                </p>
+              </div>
+            </div>
+
+            <details class="manual-fallback-box">
+              <summary class="meta-caption manual-summary">
+                Can’t find a title or want to paste a list?
+              </summary>
+              <form id="log-add-form" class="drawer-form" style="margin-top:10px;">
+                <div class="log-form-grid log-form-grid-4">
+                  <div class="field">
+                    <label for="log-title">Exact book title</label>
+                    <input id="log-title" type="text" placeholder="e.g. Room on the Broom" required />
+                  </div>
+                  <div class="field">
+                    <label for="log-author">Author (optional)</label>
+                    <input id="log-author" type="text" placeholder="e.g. Julia Donaldson" />
+                  </div>
+                  <div class="field">
+                    <label for="log-reader">Who is it for?</label>
+                    <select id="log-reader">
+                      <option value="4-Year-Old" id="opt-manual-child">Liam (Kids)</option>
+                      <option value="Parents">Grown-Ups (Mom &amp; Dad)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="log-theme">Theme</label>
+                    <select id="log-theme">
+                      <option value="Picture Book">Picture Book</option>
+                      <option value="Funny & Silly">Funny &amp; Silly</option>
+                      <option value="Bedtime & Cozy">Bedtime &amp; Cozy</option>
+                      <option value="Trucks & Things That Go">Trucks &amp; Things That Go</option>
+                      <option value="Animals & Dinos">Animals &amp; Dinos</option>
+                      <option value="Feelings & Kindness">Feelings &amp; Kindness</option>
+                      <option value="Early Graphic Novels">Early Graphic Novels</option>
+                      <option value="Early STEM">Early STEM</option>
+                      <option value="Grown-Up Read">Grown-Up Read</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="queue-form-footer">
+                  <input id="log-notes" type="text" placeholder="Optional note (e.g. friend recommended this!)" />
+                  <button type="submit" class="btn btn-secondary btn-sm">Add to Book Pile</button>
+                </div>
+              </form>
+
+              <form id="csv-import-form" class="bulk-import-box">
+                <label for="csv-import-text" class="meta-caption">
+                  Bulk-paste books into your Book Pile (one per line: <code>Title, Author</code>):
+                </label>
+                <textarea
+                  id="csv-import-text"
+                  rows="3"
+                  placeholder="Where the Wild Things Are, Maurice Sendak&#10;Chicka Chicka Boom Boom, Bill Martin Jr."
+                ></textarea>
+                <button type="submit" class="btn btn-secondary btn-sm">Import to Pile</button>
+              </form>
+            </details>
+          </details>
+
+          <!-- Clean Filter + Sort Controls for Book Pile -->
+          <div class="filter-row log-filter-row">
+            <div class="chip-scroll" id="pile-filters" role="group" aria-label="Filter Book Pile">
+              <button type="button" class="chip active" data-pile-filter="all">All in Pile</button>
+              <button type="button" class="chip" data-pile-filter="on_shelf_main">On Shelf Now</button>
+              <button type="button" class="chip" data-pile-filter="kids" id="chip-pile-child">For Liam</button>
+              <button type="button" class="chip" data-pile-filter="parents">For Grown-Ups</button>
+            </div>
+            <div class="log-filter-right">
+              <label for="pile-sort-select" class="sr-only">Sort Book Pile</label>
+              <select id="pile-sort-select" class="pile-sort-select" title="Sort your Book Pile">
+                <option value="avail">Sort: On Shelf First</option>
+                <option value="recent">Sort: Recently Added</option>
+                <option value="title">Sort: Title (A–Z)</option>
+                <option value="author">Sort: Author (A–Z)</option>
+              </select>
+              <input
+                id="pile-quick-filter"
+                type="search"
+                class="log-quick-search"
+                placeholder="Search pile…"
+                aria-label="Filter books in your pile"
+              />
+              <span id="pile-count-caption" class="meta-caption"></span>
+            </div>
+          </div>
+
+          <div id="book-pile-list" class="log-cards-stack"></div>
+        </section>
+
+        <!-- ===================================================================
+             TAB 3: HOLD SHELF (Ready Holds + Rate Checked-Out Books + In Line)
+             =================================================================== -->
+        <section id="view-holds" class="view" aria-labelledby="holds-heading">
+          <div class="hero-bar">
+            <div>
+              <h1 id="holds-heading" class="page-title">Hold Shelf</h1>
+              <p id="grab-subtitle" class="page-subtitle">Checking your San Mateo Main Library hold shelf…</p>
+            </div>
+            <div class="hero-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-sync-holds-view">↻ Refresh Holds</button>
+              <button type="button" class="btn btn-primary btn-sm" data-nav="pile">
+                Open Book Pile
+              </button>
+            </div>
+          </div>
+
+          <div id="main-library-banner" class="main-branch-banner" aria-label="San Mateo Main Library live status"></div>
+
+          <!-- 1. Ready on the 1st Floor Hold Shelf -->
+          <div class="section-block">
+            <div class="section-header">
+              <h2 class="section-title">1. Ready for Pickup at Main Library</h2>
+              <div class="section-meta-group">
+                <span id="ready-count-label" class="section-meta"></span>
+                <span id="last-synced-text" class="meta-caption"></span>
+              </div>
+            </div>
+            <div id="ready-holds-container" class="holds-stack"></div>
+          </div>
+
+          <!-- 2. Checked Out / Reading at Home -> Rate to Capture for Milestones! -->
+          <div class="section-block" id="checked-out-section">
+            <div class="section-header">
+              <div>
+                <h2 class="section-title">2. Reading at Home — How Was It?</h2>
+                <p class="meta-caption" style="margin-top:2px;">
+                  After you pick up &amp; read a book, tap how it went to earn <strong class="js-child-name">Liam</strong>’s
+                  <strong>Milestones</strong> badges!
+                </p>
+              </div>
+              <span id="checked-out-count-label" class="section-meta"></span>
+            </div>
+            <div id="checked-out-container" class="holds-stack"></div>
+          </div>
+
+          <!-- 3. On the Way & Waiting in Line -->
+          <div class="section-block">
+            <div class="section-header">
+              <h2 class="section-title">3. In Transit &amp; Waiting in Line</h2>
+              <span id="waiting-count-label" class="section-meta"></span>
+            </div>
+            <div id="waiting-holds-container" class="waiting-grid"></div>
+          </div>
+        </section>
+
+        <!-- ===================================================================
+             TAB 4: MILESTONES (Kids Badges + Parent Stats + Finished Books)
+             =================================================================== -->
+        <section id="view-milestones" class="view" aria-labelledby="milestones-heading">
+          <div class="hero-bar">
+            <div>
+              <h1 id="milestones-heading" class="page-title">Reading Milestones</h1>
+              <p id="milestones-subtitle" class="page-subtitle">
+                Every finished book unlocks cute Bookwerm badges and sharpens personalized library picks!
+              </p>
+            </div>
+            <div class="hero-actions">
+              <a href="/api/log/export.csv" class="btn btn-ghost btn-sm" download="bookwerm-books.csv">Export CSV</a>
+            </div>
+          </div>
+
+          <!-- Kid-Friendly Progress Hero + Parent Stat Cards -->
+          <div id="milestones-hero-card" class="milestones-hero"></div>
+
+          <!-- Collectible Kid Badges Shelf -->
+          <div class="section-block">
+            <div class="section-header">
+              <h2 class="section-title" id="badges-section-title">Collectible Bookwerm Badges</h2>
+              <span id="badges-unlocked-label" class="section-meta"></span>
+            </div>
+            <div id="milestones-badges-grid" class="badges-grid"></div>
+          </div>
+
+          <!-- Quick Add a Book Already Read at Home / School -->
+          <details class="card-surface add-book-drawer" id="milestones-add-drawer">
+            <summary class="drawer-summary">
+              <span><strong>+ Log a Book We Already Read</strong> (from home, school, or past trips)</span>
+            </summary>
+            <div class="drawer-form">
+              <div class="autocomplete-bar">
+                <div class="autocomplete-input-wrap">
+                  <label for="milestone-search-input" class="sr-only">Search a book you read</label>
+                  <input
+                    id="milestone-search-input"
+                    type="search"
+                    placeholder="Type a book you read (e.g. Where the Wild Things Are, Corduroy)…"
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="autocomplete-reader-wrap">
+                  <label for="milestone-picker-reader" class="sr-only">Reader</label>
+                  <select id="milestone-picker-reader">
+                    <option value="4-Year-Old" id="opt-milestone-child">Read by: Liam</option>
+                    <option value="Parents">Read by: Grown-Ups</option>
+                  </select>
+                </div>
+                <div class="autocomplete-status-wrap">
+                  <label for="milestone-picker-status" class="sr-only">How was it?</label>
+                  <select id="milestone-picker-status">
+                    <option value="loved">Loved ❤️</option>
+                    <option value="liked">Liked 👍</option>
+                    <option value="skip">Disliked 👎</option>
+                    <option value="didnt_read">Didn’t Read ⏭️</option>
+                  </select>
+                </div>
+              </div>
+              <div id="milestone-search-results" class="autocomplete-results">
+                <p class="meta-caption">Search above to log any finished book toward your Milestones!</p>
+              </div>
+            </div>
+          </details>
+
+          <!-- Finished & Returned Books History -->
+          <div class="section-block">
+            <div class="section-header">
+              <h2 class="section-title">Finished &amp; Returned Books</h2>
+              <span id="milestones-history-count" class="meta-caption"></span>
+            </div>
+
+            <div class="filter-row">
+              <div class="chip-scroll" id="milestone-filters" role="group" aria-label="Filter finished books">
+                <button type="button" class="chip active" data-milestone-filter="finished">All Finished</button>
+                <button type="button" class="chip" data-milestone-filter="loved">Loved ❤️</button>
+                <button type="button" class="chip" data-milestone-filter="liked">Liked 👍</button>
+                <button type="button" class="chip" data-milestone-filter="skip">Disliked 👎</button>
+                <button type="button" class="chip" data-milestone-filter="didnt_read">Didn’t Read ⏭️</button>
+                <button type="button" class="chip" data-milestone-filter="parents">Grown-Ups</button>
+              </div>
+            </div>
+
+            <div id="milestones-books-list" class="log-cards-stack"></div>
+          </div>
+        </section>
+
+        <!-- ===================================================================
+             TAB 5: CARD (Library Card, Family Names & Optional Sheet Backup)
+             =================================================================== -->
         <section id="view-settings" class="view" aria-labelledby="settings-heading">
           <div class="hero-bar">
             <div>
-              <h1 id="settings-heading" class="page-title">Library Card &amp; Sheet Sync</h1>
+              <h1 id="settings-heading" class="page-title">Library Card &amp; Family Details</h1>
               <p class="page-subtitle">
-                Connect your San Mateo Public Library card and private Google Sheet bridge. Credentials stay encrypted on
-                your private server and never touch GitHub.
+                Manage your San Mateo Public Library card, reader name, and optional Google Sheet backup.
               </p>
             </div>
           </div>
 
           <div class="settings-layout">
             <div class="settings-main">
-              <div class="card-surface privacy-panel">
-                <h2 class="card-heading">Private Server Security &amp; iPhone 15 App</h2>
-                <ul class="privacy-list">
-                  <li>
-                    <strong>Encrypted Vault:</strong> Library card numbers, PINs &amp; webhook URLs are encrypted with
-                    AES-256-GCM in <code>data/vault.json</code> (excluded from GitHub via <code>.gitignore</code>).
-                  </li>
-                  <li>
-                    <strong>Install on iPhone 15:</strong> Open your private URL in Safari → tap <strong>Share</strong> →
-                    <strong>Add to Home Screen</strong> for full-screen native-app feel!
-                  </li>
-                  <li id="passcode-status-line">
-                    <strong>Family Passcode Gate:</strong> Checking status…
-                  </li>
-                </ul>
-              </div>
-
-              <form id="sheet-config-form" class="card-surface">
-                <h2 class="card-heading">Google Sheet 2-Way Sync</h2>
-                <p class="form-hint">
-                  Paste your Google Sheet link and optional Apps Script Web App URL (from
-                  <code>google-apps-script/Code.gs</code>) so every reservation, rating, and monthly scout pick syncs
-                  automatically.
-                </p>
-                <div class="form-grid">
-                  <div class="field">
-                    <label for="sheet-url-input">Google Sheet URL</label>
-                    <input
-                      id="sheet-url-input"
-                      type="text"
-                      placeholder="https://docs.google.com/spreadsheets/d/…"
-                    />
-                  </div>
-                  <div class="field">
-                    <label for="sheet-webhook-input">Apps Script Web App URL (2-way sync)</label>
-                    <input
-                      id="sheet-webhook-input"
-                      type="password"
-                      autocomplete="off"
-                      placeholder="https://script.google.com/macros/s/…/exec"
-                    />
-                  </div>
-                </div>
-                <div class="form-actions" style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-                  <button type="submit" class="btn btn-primary btn-sm">Save Sheet Connection</button>
-                  <button type="button" id="btn-sync-sheet-settings" class="btn btn-secondary btn-sm">
-                    Test &amp; Sync Sheet Now
-                  </button>
-                  <a
-                    id="open-google-sheet-link"
-                    class="btn btn-ghost btn-sm hidden"
-                    href="#"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Open Google Sheet ↗
-                  </a>
-                </div>
-              </form>
-
               <div class="card-surface">
                 <div class="section-header">
-                  <h2 class="card-heading">Connected Family Cards</h2>
-                  <button type="button" id="btn-sync-all-settings" class="btn btn-secondary btn-sm">Sync All Now</button>
+                  <h2 class="card-heading">Connected Library Card</h2>
+                  <button type="button" id="btn-sync-all-settings" class="btn btn-secondary btn-sm">Sync Holds Now</button>
                 </div>
                 <div id="cards-list" class="cards-list"></div>
               </div>
 
               <form id="add-card-form" class="card-surface">
-                <h2 class="card-heading">Connect a San Mateo Public Library Card</h2>
+                <h2 class="card-heading">Add or Update Library Card</h2>
                 <p class="form-hint">
-                  Enter your 14-digit San Mateo Public Library barcode and PIN. Adding your first real card automatically
-                  replaces the sample preview holds.
+                  Enter your 14-digit San Mateo Public Library barcode and PIN. Stored encrypted with AES-256-GCM.
                 </p>
 
                 <div class="form-grid">
@@ -585,75 +621,131 @@
                 </div>
 
                 <div class="form-actions">
-                  <button type="submit" id="btn-save-card" class="btn btn-primary">Save Encrypted &amp; Sync Holds</button>
+                  <button type="submit" id="btn-save-card" class="btn btn-primary">Save Card &amp; Sync Holds</button>
+                </div>
+              </form>
+
+              <form id="sheet-config-form" class="card-surface">
+                <h2 class="card-heading">Google Sheet Cloud Backup</h2>
+                <p class="form-hint">
+                  Optional 2-way sync so your Book Pile, Holds, and Milestones stay backed up in your private Google
+                  Sheet.
+                </p>
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="sheet-url-input">Google Sheet URL</label>
+                    <input
+                      id="sheet-url-input"
+                      type="text"
+                      placeholder="https://docs.google.com/spreadsheets/d/…"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="sheet-webhook-input">Apps Script Web App URL</label>
+                    <input
+                      id="sheet-webhook-input"
+                      type="password"
+                      autocomplete="off"
+                      placeholder="https://script.google.com/macros/s/…/exec"
+                    />
+                  </div>
+                </div>
+                <div class="form-actions" style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+                  <button type="submit" class="btn btn-primary btn-sm">Save Backup Link</button>
+                  <button type="button" id="btn-sync-sheet-settings" class="btn btn-secondary btn-sm">
+                    Sync Sheet Now
+                  </button>
+                  <a
+                    id="open-google-sheet-link"
+                    class="btn btn-ghost btn-sm hidden"
+                    href="#"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open Google Sheet ↗
+                  </a>
                 </div>
               </form>
             </div>
 
             <aside class="settings-aside">
               <form id="family-prefs-form" class="card-surface">
-                <h2 class="card-heading">Automation &amp; Preferences</h2>
+                <h2 class="card-heading">Family &amp; Kid Profile</h2>
                 <div class="field">
                   <label for="pref-family-name">Family name</label>
                   <input id="pref-family-name" type="text" placeholder="Our Family" />
                 </div>
                 <div class="field">
-                  <label for="pref-child-name">Reader / child’s name</label>
+                  <label for="pref-child-name">Kid reader’s name (for Milestones &amp; Picks)</label>
                   <input id="pref-child-name" type="text" placeholder="Liam" />
                 </div>
                 <div class="field">
-                  <label for="pref-sync-mins">Hold shelf auto-sync</label>
+                  <label for="pref-sync-mins">Hold shelf auto-refresh</label>
                   <select id="pref-sync-mins">
                     <option value="15">Every 15 minutes</option>
                     <option value="30">Every 30 minutes</option>
                     <option value="60">Every hour</option>
-                    <option value="0">Manual sync only</option>
+                    <option value="0">Manual refresh only</option>
                   </select>
                 </div>
-                <label class="toggle-pill" for="pref-auto-scout" style="margin: 12px 0 16px;">
-                  <input id="pref-auto-scout" type="checkbox" checked />
-                  <span>Auto-scout new kids books every month</span>
-                </label>
-                <button type="submit" class="btn btn-secondary btn-full">Save Preferences</button>
+                <button type="submit" class="btn btn-secondary btn-full" style="margin-top:12px;">Save Profile</button>
               </form>
 
               <div class="card-surface">
                 <h2 class="card-heading">San Mateo Main Library</h2>
                 <div id="branch-directory" class="branch-directory"></div>
               </div>
+
+              <div class="card-surface privacy-panel">
+                <h2 class="card-heading">Privacy &amp; iPhone App</h2>
+                <ul class="privacy-list">
+                  <li>
+                    <strong>Add to Home Screen:</strong> In iPhone Safari, tap <strong>Share → Add to Home Screen</strong>
+                    for full-screen Bookwerm access.
+                  </li>
+                  <li id="passcode-status-line">
+                    <strong>Family Passcode Gate:</strong> Checking status…
+                  </li>
+                </ul>
+              </div>
             </aside>
           </div>
         </section>
       </main>
 
-      <!-- Floating 1-Click Batch Reserve Selection Bar (appears when 1+ books checked in Book Log) -->
-      <div id="batch-reserve-bar" class="batch-bar hidden" role="region" aria-label="Selected books to reserve">
+      <!-- Floating 1-Click Batch Hold Selection Bar (appears when 1+ books checked in Book Pile) -->
+      <div id="batch-reserve-bar" class="batch-bar hidden" role="region" aria-label="Selected books to place on hold">
         <div class="batch-bar-inner">
           <div class="batch-bar-info">
             <strong id="batch-count-text">0 selected</strong>
             <button type="button" id="btn-batch-clear" class="btn-link-light">Clear</button>
           </div>
           <button type="button" id="btn-batch-reserve" class="btn btn-terracotta">
-            Reserve Selected at Main
+            Place Hold on Selected
           </button>
         </div>
       </div>
 
-      <!-- iPhone 15 Safe-Area Bottom Navigation -->
-      <nav class="mobile-nav" aria-label="Mobile navigation">
-        <button type="button" class="mobile-tab active" data-nav="grab" id="nav-mobile-grab">
-          <span class="mobile-tab-icon" aria-hidden="true">✓</span>
-          <span>Grab &amp; Go</span>
-          <span class="mobile-badge" id="badge-mobile-ready">0</span>
-        </button>
-        <button type="button" class="mobile-tab" data-nav="log" id="nav-mobile-log">
-          <span class="mobile-tab-icon" aria-hidden="true">☰</span>
-          <span>Book Log</span>
-          <span class="mobile-badge muted" id="badge-mobile-log">0</span>
-        </button>
-        <button type="button" class="mobile-tab" data-nav="discover" id="nav-mobile-discover">
+      <!-- 5-Tab iPhone Safe-Area Bottom Lifecycle Navigation -->
+      <nav class="mobile-nav mobile-nav-5" aria-label="Mobile navigation">
+        <button type="button" class="mobile-tab active" data-nav="discover" id="nav-mobile-discover">
           <span class="mobile-tab-icon" aria-hidden="true">★</span>
           <span>Discover</span>
+        </button>
+        <button type="button" class="mobile-tab" data-nav="pile" id="nav-mobile-pile">
+          <span class="mobile-tab-icon" aria-hidden="true">📚</span>
+          <span>Book Pile</span>
+          <span class="mobile-badge muted" id="badge-mobile-pile">0</span>
+        </button>
+        <button type="button" class="mobile-tab" data-nav="holds" id="nav-mobile-holds">
+          <span class="mobile-tab-icon" aria-hidden="true">✓</span>
+          <span>Hold Shelf</span>
+          <span class="mobile-badge" id="badge-mobile-ready">0</span>
+        </button>
+        <button type="button" class="mobile-tab" data-nav="milestones" id="nav-mobile-milestones">
+          <span class="mobile-tab-icon" aria-hidden="true">🏆</span>
+          <span>Milestones</span>
+          <span class="mobile-badge muted" id="badge-mobile-milestones">0</span>
         </button>
         <button type="button" class="mobile-tab" data-nav="settings" id="nav-mobile-settings">
           <span class="mobile-tab-icon" aria-hidden="true">⌂</span>
@@ -662,12 +754,12 @@
       </nav>
     </div>
 
-    <!-- Interactive Book & Author Deep-Dive Explorer Sheet (Series + Same Author + Librarian Read-Alikes) -->
+    <!-- Interactive Book, Series & Author Details Sheet -->
     <div id="book-detail-overlay" class="detail-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title">
       <div class="detail-sheet">
         <div class="detail-sheet-topbar">
           <button type="button" id="btn-detail-back" class="btn btn-ghost btn-sm hidden">← Back</button>
-          <span id="detail-topbar-label" class="meta-caption">Book &amp; Series Explorer</span>
+          <span id="detail-topbar-label" class="meta-caption">Book Details &amp; Series</span>
           <button type="button" id="btn-detail-close" class="detail-close-btn" aria-label="Close book details">✕</button>
         </div>
         <div id="book-detail-body" class="detail-sheet-body"></div>
@@ -676,6 +768,6 @@
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=7"></script>
+    <script type="module" src="/app.js?v=8"></script>
   </body>
 </html>

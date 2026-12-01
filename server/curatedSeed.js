@@ -10,7 +10,7 @@ function smplSearchUrl(title, author = '') {
  * - 35 vetted, zero-dud picks from NYT Best Kids (2016-2025), Barnes & Noble Best Picture Books,
  *   Caldecott Medal & Honor Winners, and exact matches to your 4-year-old's favorite authors & humor.
  */
-export function buildStarterBookLog() {
+function buildAllCuratedItems() {
   const today = new Date().toISOString().slice(0, 10);
 
   const raw = [
@@ -513,3 +513,19 @@ export function buildStarterBookLog() {
     };
   });
 }
+
+/**
+ * Lookup map of known curated kids books -> verified cover URLs & authors (without pre-stuffing Book Pile).
+ */
+export function buildKnownCuratedCatalog() {
+  return buildAllCuratedItems();
+}
+
+/**
+ * Starter Book Log: ONLY seeds initial read/loved favorites for Milestones & "Picked for Liam".
+ * Book Pile (status === 'to_borrow') starts completely empty until the family adds books from Discover!
+ */
+export function buildStarterBookLog() {
+  return buildAllCuratedItems().filter((b) => b.status === 'loved' || b.status === 'liked');
+}
+

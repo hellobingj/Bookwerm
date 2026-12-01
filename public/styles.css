@@ -1476,7 +1476,7 @@ textarea:focus {
     -webkit-backdrop-filter: blur(14px);
     border-top: 1px solid var(--border-warm);
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
   }
 
   .mobile-tab {
@@ -1484,30 +1484,33 @@ textarea:focus {
     border: none;
     background: transparent;
     min-height: 48px;
+    padding: 4px 2px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     gap: 2px;
-    font-size: 0.72rem;
+    font-size: 0.68rem;
     font-weight: 600;
     color: var(--ink-muted);
     cursor: pointer;
+    white-space: nowrap;
   }
 
   .mobile-tab-icon {
-    font-size: 1.15rem;
+    font-size: 1.1rem;
     line-height: 1;
   }
 
   .mobile-tab.active {
     color: var(--pine-600);
+    font-weight: 700;
   }
 
   .mobile-badge {
     position: absolute;
-    top: 6px;
-    right: calc(50% - 24px);
+    top: 5px;
+    right: calc(50% - 21px);
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
@@ -1951,5 +1954,290 @@ textarea:focus {
 
   .detail-shelf-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   V2.2 5-Tab Lifecycle: Book Pile Sort, Hold Shelf Rental Rating & Milestones
+   ========================================================================== */
+
+.autocomplete-bar-2col {
+  grid-template-columns: minmax(0, 1fr) 220px;
+}
+
+.log-form-grid-4 {
+  grid-template-columns: 1.5fr 1.1fr 1fr 1fr;
+}
+
+.pile-sort-select {
+  min-height: 36px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-warm);
+  background: var(--bg-surface);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  width: auto;
+}
+
+/* Post-Rental Rating Card on Hold Shelf */
+.rental-card {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--pine-200, #cfe3da);
+  border-radius: var(--radius-md);
+  padding: 15px 16px;
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  box-shadow: var(--shadow-sm);
+}
+
+.rental-rate-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.rental-rate-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  border-radius: 999px;
+  padding: 7px 13px;
+  min-height: 36px;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.rental-rate-btn:hover {
+  background: var(--bg-linen);
+  transform: translateY(-1px);
+}
+
+.rental-rate-btn.active {
+  background: var(--pine-600);
+  border-color: var(--pine-600);
+  color: #ffffff;
+}
+
+.rental-rate-btn.loved:hover,
+.rental-rate-btn.loved.active {
+  background: #fde8e8;
+  border-color: #e05252;
+  color: #9b1c1c;
+}
+
+/* Milestones Hero & Kid Progress Bar */
+.milestones-hero {
+  background: linear-gradient(135deg, #ffffff 0%, #f3f9f5 100%);
+  border: 1.5px solid #cde2d7;
+  border-radius: var(--radius-lg);
+  padding: 20px 22px;
+  box-shadow: var(--shadow-md);
+  margin-bottom: 22px;
+}
+
+.milestones-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.milestones-kid-headline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.milestones-mascot-bubble {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: #fef3c7;
+  border: 1.5px solid #fcd34d;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.65rem;
+  flex-shrink: 0;
+}
+
+.milestones-kid-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1.32rem;
+  color: var(--ink-primary);
+}
+
+.milestones-next-goal {
+  margin: 3px 0 0;
+  font-size: 0.88rem;
+  color: var(--pine-700);
+  font-weight: 600;
+}
+
+.milestone-progress-track {
+  width: 100%;
+  height: 14px;
+  background: #e5ede9;
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 14px 0 18px;
+}
+
+.milestone-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #1f5e4b 0%, #2e8b6d 65%, #f59e0b 100%);
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+.milestone-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 11px;
+}
+
+.milestone-stat-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-warm);
+  border-radius: 12px;
+  padding: 12px 14px;
+  text-align: center;
+}
+
+.milestone-stat-num {
+  display: block;
+  font-family: var(--font-serif);
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--pine-700);
+  line-height: 1.1;
+}
+
+.milestone-stat-label {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.77rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+/* Collectible Cute Badges Grid */
+.badges-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 12px;
+}
+
+.badge-card {
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  transition: transform 0.15s ease;
+}
+
+.badge-card.earned {
+  background: linear-gradient(180deg, #fffdf5 0%, #fef7dc 100%);
+  border: 1.5px solid #f4c95d;
+  box-shadow: 0 3px 10px rgba(244, 201, 93, 0.18);
+}
+
+.badge-card.earned:hover {
+  transform: translateY(-2px);
+}
+
+.badge-card.locked {
+  background: var(--bg-subtle);
+  border: 1.5px dashed var(--border-warm);
+  opacity: 0.78;
+}
+
+.badge-emoji {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.55rem;
+  background: #ffffff;
+  border: 1px solid var(--border-warm);
+}
+
+.badge-card.earned .badge-emoji {
+  background: #ffffff;
+  border-color: #f4c95d;
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.2);
+}
+
+.badge-card.locked .badge-emoji {
+  filter: grayscale(0.75);
+}
+
+.badge-name {
+  font-weight: 700;
+  font-size: 0.88rem;
+  color: var(--ink-primary);
+}
+
+.badge-desc {
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+  line-height: 1.35;
+}
+
+.badge-pill {
+  margin-top: 2px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.badge-card.earned .badge-pill {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.badge-card.locked .badge-pill {
+  background: var(--bg-linen);
+  color: var(--ink-muted);
+}
+
+@media (max-width: 860px) {
+  .autocomplete-bar-2col,
+  .log-form-grid-4 {
+    grid-template-columns: 1fr;
+  }
+
+  .milestone-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .badges-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .log-filter-right {
+    flex-wrap: wrap;
+  }
+
+  .pile-sort-select {
+    flex: 1;
+    font-size: 16px;
   }
 }

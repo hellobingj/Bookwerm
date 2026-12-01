@@ -272,9 +272,11 @@ function parseBiblioResults(json, { physicalOnly = true, onShelfAtMain = false }
     const ratingCount = Number(brief.rating?.totalCount ?? 0);
     const isbns = Array.isArray(brief.isbns) ? brief.isbns.map((x) => String(x).replace(/[^0-9Xx]/g, '')) : [];
     const isbn13 = isbns.find((i) => i.length === 13 && i.startsWith('978'));
+    const rawJacket = brief.jacket?.large || brief.jacket?.medium || brief.jacket?.small || '';
+    const safeJacket = String(rawJacket).replace(/^http:\/\//i, 'https://');
     const coverUrl = isbn13
       ? `https://images.booksense.com/images/${isbn13.slice(-3)}/${isbn13.slice(-6, -3)}/${isbn13}.jpg`
-      : brief.jacket?.large || brief.jacket?.medium || brief.jacket?.small || '';
+      : safeJacket;
 
     parsed.push({
       bibId: bib.id || id,

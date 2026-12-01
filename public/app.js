@@ -1,34 +1,40 @@
 /* ==========================================================================
-   Bookwerm — San Mateo Main Library Family App Frontend (V2 Discovery)
+   Bookwerm — 5-Tab Library Lifecycle Frontend
+   Discover -> Book Pile -> Hold Shelf -> Milestones -> Card
    ========================================================================== */
 
 const state = {
   dashboard: null,
-  activeView: 'grab',
+  activeView: 'discover',
   discoverMode: 'foryou',
   activeAisle: 'funny_aloud',
   activeFeed: 'nyt_best',
   aislePage: 1,
+  newFindsPage: 1,
   forYouOffset: 0,
   mainOnly: true,
   hideRead: true,
-  logFilter: 'to_borrow',
-  logSearchText: '',
-  selectedLogIds: new Set(),
+  pileFilter: 'all',
+  pileSort: 'avail',
+  pileSearchText: '',
+  milestoneFilter: 'finished',
+  selectedPileIds: new Set(),
   discoverResults: [],
   discoverSourceLabel: '',
   autocompleteResults: [],
   autocompleteSeq: 0,
+  milestoneAcResults: [],
+  milestoneAcSeq: 0,
   detailHistory: [],
   currentDetailData: null,
   activeDetailTab: 'similar',
   isSyncing: false,
   isCheckingAvail: false,
-  isScouting: false,
 };
 
 let toastTimer = null;
 let autocompleteDebounce = null;
+let milestoneAcDebounce = null;
 
 function esc(value) {
   return String(value ?? '')
@@ -45,12 +51,13 @@ function safeUrl(rawUrl, fallback = '#') {
   if (!trimmed) return fallback;
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
   try {
-    const parsed = new URL(trimmed);
+    const upgraded = trimmed.replace(/^http:\/\/(?!127\.0\.0\.1|localhost)/i, 'https://');
+    const parsed = new URL(upgraded);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return parsed.toString();
     }
   } catch {
-    // Reject malformed or unsafe scheme
+    // Reject invalid or unsafe scheme
   }
   return fallback;
 }
@@ -69,6 +76,10 @@ function normalizeTitleLocal(title) {
 
 function getChildName() {
   return state.dashboard?.settings?.childName || 'Liam';
+}
+
+function isParentReader(readerVal) {
+  return /parent|adult|grown/i.test(String(readerVal || ''));
 }
 
 function showToast(message, link = null) {
@@ -117,10 +128,10 @@ function formatDateFriendly(isoDate) {
   const diffDays = Math.round((target - today) / (1000 * 60 * 60 * 24));
   const label = target.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
   if (diffDays < 0) return { label: `Expired (${label})`, urgent: true };
-  if (diffDays === 0) return { label: `Pickup TODAY (${label})`, urgent: true };
-  if (diffDays === 1) return { label: `Pickup by tomorrow (${label})`, urgent: true };
-  if (diffDays <= 2) return { label: `Pickup by ${label} (${diffDays}d left)`, urgent: true };
-  return { label: `Pickup by ${label}`, urgent: false };
+  if (diffDays === 0) return { label: `Pick up TODAY (${label})`, urgent: true };
+  if (diffDays === 1) return { label: `Pick up by tomorrow (${label})`, urgent: true };
+  if (diffDays <= 2) return { label: `Pick up by ${label} (${diffDays}d left)`, urgent: true };
+  return { label: `Pick up by ${label}`, urgent: false };
 }
 
 function formatRelativeTime(iso) {
@@ -132,31 +143,38 @@ function formatRelativeTime(iso) {
   return `${Math.round(diffSec / 86400)}d ago`;
 }
 
-function formatLogStatusBadge(status) {
+function formatStatusBadge(status) {
   const map = {
-    to_borrow: { text: 'To Borrow', cls: 'tag-shelf' },
+    to_borrow: { text: 'In Book Pile', cls: 'tag-shelf' },
     on_hold: { text: 'On Hold', cls: 'tag-transit' },
+    checked_out: { text: 'Reading Now 📖', cls: 'tag-shelf' },
     loved: { text: 'Loved ❤️', cls: 'tag-reason' },
     liked: { text: 'Liked 👍', cls: 'tag-available' },
-    read: { text: 'Read', cls: '' },
-    skip: { text: "Didn't Love", cls: '' },
+    read: { text: 'Finished ✓', cls: 'tag-available' },
+    skip: { text: 'Disliked 👎', cls: '' },
+    didnt_read: { text: 'Didn’t Read ⏭️', cls: '' },
   };
-  return map[status] || { text: 'To Borrow', cls: '' };
+  return map[status] || { text: 'In Book Pile', cls: 'tag-shelf' };
 }
+
+/* ==========================================================================
+   Bulletproof Self-Healing Book Cover Pipeline (CSP-Compliant + Auto-Resolve)
+   ========================================================================== */
 
 async function healBookCover(imgEl) {
   if (!imgEl || !imgEl.isConnected) return;
+  const title = imgEl.dataset.coverTitle || 'Book';
+  const sizeClass = imgEl.dataset.sizeClass || 'book-cover-sm';
+
   if (imgEl.dataset.healTried === '1') {
-    const title = imgEl.dataset.coverTitle || 'Book';
-    const sizeClass = imgEl.dataset.sizeClass || 'book-cover-sm';
     const div = document.createElement('div');
     div.className = `${sizeClass} cover-placeholder`;
     div.textContent = title.slice(0, 24);
     imgEl.replaceWith(div);
     return;
   }
+
   imgEl.dataset.healTried = '1';
-  const title = imgEl.dataset.coverTitle || '';
   const author = imgEl.dataset.coverAuthor || '';
   const logId = imgEl.dataset.logId || '';
   try {
@@ -173,15 +191,24 @@ async function healBookCover(imgEl) {
   }
   if (!imgEl.isConnected) return;
   const div = document.createElement('div');
-  div.className = `${imgEl.dataset.sizeClass || 'book-cover-sm'} cover-placeholder`;
+  div.className = `${sizeClass} cover-placeholder`;
   div.textContent = title.slice(0, 24);
   imgEl.replaceWith(div);
 }
 
+function buildAutoCoverEndpoint(title, author = '', logId = '') {
+  const params = new URLSearchParams({ title: String(title || '') });
+  if (author) params.set('author', String(author));
+  if (logId && !String(logId).startsWith('tmp_')) params.set('logId', String(logId));
+  return `/api/covers/image?${params.toString()}`;
+}
+
 function coverMarkup(coverUrl, title, sizeClass = 'book-cover-sm', author = '', logId = '') {
-  const cleanSrc = safeUrl(coverUrl, '');
-  if (cleanSrc) {
-    return `<img class="${esc(sizeClass)}" src="${esc(cleanSrc)}" alt="Cover of ${esc(title)}" loading="lazy" data-cover-title="${esc(title)}" data-cover-author="${esc(author)}" data-log-id="${esc(logId)}" data-size-class="${esc(sizeClass)}" />`;
+  const directSrc = safeUrl(coverUrl, '');
+  const finalSrc = directSrc || (title ? buildAutoCoverEndpoint(title, author, logId) : '');
+  const alreadyViaResolver = !directSrc ? '1' : '0';
+  if (finalSrc) {
+    return `<img class="${esc(sizeClass)}" src="${esc(finalSrc)}" alt="Cover of ${esc(title)}" loading="lazy" referrerpolicy="no-referrer" data-cover-title="${esc(title)}" data-cover-author="${esc(author)}" data-log-id="${esc(logId)}" data-size-class="${esc(sizeClass)}" data-heal-tried="${alreadyViaResolver}" />`;
   }
   return `<div class="${esc(sizeClass)} cover-placeholder">${esc(String(title || '').slice(0, 24))}</div>`;
 }
@@ -195,7 +222,7 @@ function clickableCoverMarkup(book, sizeClass = 'book-cover-sm', logId = '') {
       data-bib-id="${esc(book.bibId || '')}"
       data-book-title="${esc(book.title || '')}"
       data-book-author="${esc(book.author || '')}"
-      title="Tap to see description, series & similar books"
+      title="Tap to see summary, shelf call #, series & similar books"
     >
       ${coverMarkup(book.coverUrl, book.title, sizeClass, book.author, logId)}
     </button>
@@ -203,7 +230,7 @@ function clickableCoverMarkup(book, sizeClass = 'book-cover-sm', logId = '') {
 }
 
 /* ==========================================================================
-   Optimistic State Helpers (0ms UI Latency for Book Log!)
+   Optimistic State Helpers (0ms UI Latency Across Pile, Holds & Milestones)
    ========================================================================== */
 
 function findLoggedEntryByTitle(title) {
@@ -215,43 +242,78 @@ function recomputeLocalSummary() {
   const d = state.dashboard;
   if (!d) return;
   const log = d.bookLog || [];
-  d.summary.toBorrowCount = log.filter((b) => b.status === 'to_borrow').length;
-  d.summary.lovedCount = log.filter((b) => b.status === 'loved' || b.status === 'liked').length;
+  const finishedSet = new Set(['loved', 'liked', 'skip', 'read']);
+  d.summary.pileCount = log.filter((b) => b.status === 'to_borrow').length;
+  d.summary.toBorrowCount = d.summary.pileCount;
+  d.summary.checkedOutCount = log.filter((b) => b.status === 'checked_out').length;
+  d.summary.finishedCount = log.filter((b) => finishedSet.has(b.status) && !isParentReader(b.reader)).length;
+  d.summary.lovedCount = log.filter(
+    (b) => (b.status === 'loved' || b.status === 'liked') && !isParentReader(b.reader)
+  ).length;
   d.summary.onShelfAtMainCount = log.filter(
     (b) => b.status === 'to_borrow' && b.smplAvailability?.status === 'on_shelf_main'
   ).length;
   d.summary.logCount = log.length;
 
-  for (const id of ['badge-desktop-log', 'badge-mobile-log']) {
+  updateNavBadges();
+}
+
+function updateNavBadges() {
+  const d = state.dashboard;
+  if (!d) return;
+  const readyCount = d.holds ? d.holds.filter((h) => h.status === 'ready' && !h.grabbed).length : d.summary.readyCount;
+  const pileCount = d.summary.pileCount ?? d.summary.toBorrowCount ?? 0;
+  const finishedCount = d.summary.finishedCount ?? 0;
+
+  for (const id of ['badge-desktop-ready', 'badge-mobile-ready']) {
     const el = document.getElementById(id);
     if (el) {
-      el.textContent = String(d.summary.toBorrowCount);
-      el.dataset.count = String(d.summary.toBorrowCount);
+      el.textContent = String(readyCount);
+      el.dataset.count = String(readyCount);
+    }
+  }
+  for (const id of ['badge-desktop-pile', 'badge-mobile-pile']) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.textContent = String(pileCount);
+      el.dataset.count = String(pileCount);
+    }
+  }
+  for (const id of ['badge-desktop-milestones', 'badge-mobile-milestones']) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.textContent = String(finishedCount);
+      el.dataset.count = String(finishedCount);
     }
   }
 }
 
-async function optimisticRateLog(id, requestedStatus) {
+async function optimisticSetBookStatus(id, nextStatus, { toastMsg = '' } = {}) {
   const d = state.dashboard;
   if (!d) return;
   const entry = d.bookLog.find((b) => b.id === id);
   if (!entry) return;
 
   const prevStatus = entry.status;
-  const nextStatus = prevStatus === requestedStatus ? 'to_borrow' : requestedStatus;
   entry.status = nextStatus;
-  if (nextStatus !== 'to_borrow') state.selectedLogIds.delete(id);
-  recomputeLocalSummary();
-  renderBookLog(d);
-  updateBatchBar();
+  if (nextStatus !== 'to_borrow') state.selectedPileIds.delete(id);
 
-  showToast(
-    nextStatus === 'loved'
-      ? `Marked “${entry.title}” as Loved ❤️`
-      : nextStatus === 'skip'
-        ? `Marked “${entry.title}” as Didn’t Love 👎`
-        : `Moved “${entry.title}” back to To Borrow`
-  );
+  recomputeLocalSummary();
+  renderAllViews();
+
+  if (toastMsg) {
+    showToast(toastMsg);
+  } else {
+    const labelMap = {
+      loved: `Saved “${entry.title}” as Loved ❤️ in Milestones! 🎉`,
+      liked: `Saved “${entry.title}” as Liked 👍 in Milestones! 🎉`,
+      skip: `Logged “${entry.title}” as Disliked 👎 in Milestones.`,
+      didnt_read: `Marked “${entry.title}” as Didn’t Read ⏭️ (not counted toward badges).`,
+      to_borrow: `Added “${entry.title}” to your Book Pile!`,
+      checked_out: `Moved “${entry.title}” to Reading at Home!`,
+    };
+    showToast(labelMap[nextStatus] || `Updated “${entry.title}”`);
+  }
 
   try {
     const res = await api(`/api/log/${encodeURIComponent(id)}`, {
@@ -264,12 +326,12 @@ async function optimisticRateLog(id, requestedStatus) {
   } catch (err) {
     entry.status = prevStatus;
     recomputeLocalSummary();
-    renderBookLog(d);
+    renderAllViews();
     showToast(`Couldn’t save change: ${err.message}`);
   }
 }
 
-async function optimisticAddBookToLog(payload) {
+async function optimisticAddBook(payload) {
   const d = state.dashboard;
   if (!d) return null;
 
@@ -297,9 +359,9 @@ async function optimisticAddBookToLog(payload) {
     author: payload.author || '',
     reader: payload.reader || existing?.reader || '4-Year-Old',
     status: payload.status || 'to_borrow',
-    source: payload.source || 'Added by Us',
-    theme: payload.theme || 'Picture Book',
-    notes: payload.notes || '',
+    source: payload.source || 'From Discover',
+    theme: payload.theme || existing?.theme || 'Picture Book',
+    notes: payload.notes ?? existing?.notes ?? '',
     coverUrl: payload.coverUrl || existing?.coverUrl || '',
     catalogUrl: payload.catalogUrl || existing?.catalogUrl || '',
     bibId: payload.bibId || existing?.bibId || '',
@@ -314,8 +376,9 @@ async function optimisticAddBookToLog(payload) {
   }
 
   recomputeLocalSummary();
-  renderBookLog(d);
+  renderAllViews();
   renderAutocompleteResults();
+  renderMilestoneAcResults();
 
   try {
     const res = await api('/api/log', { method: 'POST', body: optimisticEntry });
@@ -327,30 +390,28 @@ async function optimisticAddBookToLog(payload) {
           smplAvailability: res.entry.smplAvailability || availFromBook,
         };
       }
-      renderBookLog(d);
+      renderAllViews();
     }
     return res.entry;
   } catch (err) {
     d.bookLog = prevLog;
     recomputeLocalSummary();
-    renderBookLog(d);
-    renderAutocompleteResults();
+    renderAllViews();
     showToast(`Couldn’t save book: ${err.message}`);
     return null;
   }
 }
 
-async function optimisticDeleteLog(id) {
+async function optimisticDeleteBook(id) {
   const d = state.dashboard;
   if (!d) return;
   const idx = d.bookLog.findIndex((b) => b.id === id);
   if (idx === -1) return;
   const [removed] = d.bookLog.splice(idx, 1);
-  state.selectedLogIds.delete(id);
+  state.selectedPileIds.delete(id);
   recomputeLocalSummary();
-  renderBookLog(d);
-  updateBatchBar();
-  showToast(`Removed “${removed.title}” from Book Log.`);
+  renderAllViews();
+  showToast(`Removed “${removed.title}”.`);
 
   try {
     await api(`/api/log/${encodeURIComponent(id)}?title=${encodeURIComponent(removed.title)}`, {
@@ -359,7 +420,7 @@ async function optimisticDeleteLog(id) {
   } catch (err) {
     d.bookLog.splice(idx, 0, removed);
     recomputeLocalSummary();
-    renderBookLog(d);
+    renderAllViews();
     showToast(`Couldn’t remove book: ${err.message}`);
   }
 }
@@ -377,13 +438,20 @@ function hidePasscodeLock() {
   document.getElementById('passcode-overlay')?.classList.add('hidden');
 }
 
-function switchView(viewName) {
+function normalizeViewName(raw) {
+  const map = { grab: 'holds', log: 'pile' };
+  const clean = map[raw] || raw;
+  return ['discover', 'pile', 'holds', 'milestones', 'settings'].includes(clean) ? clean : 'discover';
+}
+
+function switchView(rawViewName) {
+  const viewName = normalizeViewName(rawViewName);
   state.activeView = viewName;
   document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
   document.getElementById(`view-${viewName}`)?.classList.add('active');
 
   document.querySelectorAll('[data-nav]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.nav === viewName);
+    btn.classList.toggle('active', normalizeViewName(btn.dataset.nav) === viewName);
   });
 
   if (viewName === 'discover' && state.discoverResults.length === 0) {
@@ -394,7 +462,7 @@ function switchView(viewName) {
 }
 
 /* ==========================================================================
-   Rendering: Grab & Go Dashboard
+   Personalization & Master Render
    ========================================================================== */
 
 function applyChildPersonalization(childName) {
@@ -407,777 +475,58 @@ function applyChildPersonalization(childName) {
   const optManual = document.getElementById('opt-manual-child');
   if (optManual) optManual.textContent = `${childName} (Kids)`;
 
+  const optMs = document.getElementById('opt-milestone-child');
+  if (optMs) optMs.textContent = `Read by: ${childName}`;
+
+  const chipPileChild = document.getElementById('chip-pile-child');
+  if (chipPileChild) chipPileChild.textContent = `For ${childName}`;
+
+  document.querySelectorAll('.js-child-name').forEach((el) => {
+    el.textContent = childName;
+  });
+
   const fySub = document.getElementById('foryou-subtitle');
   if (fySub) {
-    fySub.textContent = `6 high-confidence unread picks matched to ${childName}’s ❤️ favorites via children’s librarian lists & award winners—zero spin-off clutter.`;
+    fySub.innerHTML = `6 unread books matched to <strong>${esc(childName)}</strong>’s ❤️ favorites using children’s librarian lists—tap <strong>+ Book Pile</strong> to save any book you want to borrow!`;
   }
 
   const discHero = document.getElementById('discover-hero-subtitle');
   if (discHero) {
-    discHero.textContent = `Curated next reads for ${childName}, NYT & B&N winners, and librarian read-alikes—tap any book or author to explore series & similar titles.`;
+    discHero.textContent = `Browse picks for ${childName}, award winners & new library arrivals—save to your Book Pile or place a hold in 1 tap.`;
   }
 
-  const logSub = document.getElementById('log-subtitle-text');
-  if (logSub) {
-    logSub.textContent = `Vetted picks from NYT, B&N, Caldecott & ${childName}’s favorites (plus Parents’ own reads!). Tap any book or author to explore series & read-alikes.`;
+  const badgesTitle = document.getElementById('badges-section-title');
+  if (badgesTitle) {
+    badgesTitle.textContent = `${childName}’s Collectible Bookwerm Badges`;
   }
+}
+
+function renderAllViews() {
+  const d = state.dashboard;
+  if (!d) return;
+  applyChildPersonalization(getChildName());
+  updateNavBadges();
+  document.getElementById('preview-banner')?.classList.toggle('hidden', d.mode !== 'demo');
+
+  renderHoldShelfView(d);
+  renderBookPileView(d);
+  renderMilestonesView(d);
+  renderSettings(d);
+  populateCardSelector(d);
+  renderDiscoverResults();
+  updateBatchBar();
 }
 
 function renderDashboard() {
   const d = state.dashboard;
   if (!d) return;
-
-  applyChildPersonalization(getChildName());
-
-  const readyCount = d.summary.readyCount;
-  const toBorrowCount = d.summary.toBorrowCount ?? d.summary.logCount ?? 0;
-  for (const id of ['badge-desktop-ready', 'badge-mobile-ready']) {
-    const el = document.getElementById(id);
-    if (el) {
-      el.textContent = String(readyCount);
-      el.dataset.count = String(readyCount);
-    }
-  }
-  for (const id of ['badge-desktop-log', 'badge-mobile-log']) {
-    const el = document.getElementById(id);
-    if (el) {
-      el.textContent = String(toBorrowCount);
-      el.dataset.count = String(toBorrowCount);
-    }
-  }
-
-  document.getElementById('preview-banner')?.classList.toggle('hidden', d.mode !== 'demo');
-
-  const grabSubtitle = document.getElementById('grab-subtitle');
-  if (grabSubtitle) {
-    if (readyCount > 0) {
-      grabSubtitle.textContent = `${readyCount} ${readyCount === 1 ? 'book is' : 'books are'} waiting on the Main Library hold shelf for ${d.settings.familyName}. Walk in, grab, and go!`;
-    } else if (d.summary.transitCount > 0) {
-      grabSubtitle.textContent = `Nothing on the shelf yet—${d.summary.transitCount} ${d.summary.transitCount === 1 ? 'book is' : 'books are'} on the way to San Mateo Main.`;
-    } else {
-      grabSubtitle.textContent = `All caught up! Check Picked for ${getChildName()} or Book Log and 1-click reserve.`;
-    }
-  }
-
-  const newestSync = d.cards
-    .map((c) => c.lastSyncedAt)
-    .filter(Boolean)
-    .sort()
-    .pop();
-  const lastSyncEl = document.getElementById('last-synced-text');
-  if (lastSyncEl) {
-    lastSyncEl.textContent = d.mode === 'demo' ? 'Preview Mode' : `Synced ${formatRelativeTime(newestSync)}`;
-  }
-
-  renderMainLibraryBanner(d.branch);
-  renderReadyHolds(d);
-  renderWaitingHolds(d);
-  renderBookLog(d);
   renderAisleChips(d.aisles || []);
   renderFeedChips(d.awardFeeds || []);
-  renderSettings(d);
-  populateCardSelector(d);
-  updateBatchBar();
-}
-
-function renderMainLibraryBanner(branch) {
-  const el = document.getElementById('main-library-banner');
-  if (!el || !branch) return;
-  const dotClass = branch.live.isOpen ? (branch.live.closingSoon ? 'closing' : 'open') : 'closed';
-
-  el.innerHTML = `
-    <div class="main-branch-left">
-      <div class="main-branch-title-row">
-        <span class="main-branch-name">${esc(branch.name)}</span>
-        <span class="status-dot-label ${dotClass}">${esc(branch.live.statusLabel)} · ${esc(branch.live.detail)}</span>
-      </div>
-      <div class="main-branch-meta">${esc(branch.address)} · ${esc(branch.pickupTip)}</div>
-    </div>
-    <a class="btn btn-secondary btn-sm" href="${esc(safeUrl(branch.mapsUrl))}" target="_blank" rel="noopener noreferrer">
-      Directions ↗
-    </a>
-  `;
-}
-
-function renderReadyHolds(d) {
-  const container = document.getElementById('ready-holds-container');
-  const countLabel = document.getElementById('ready-count-label');
-  if (!container) return;
-
-  const readyHolds = d.holds.filter((h) => h.status === 'ready');
-  const remainingCount = readyHolds.filter((h) => !h.grabbed).length;
-  if (countLabel) {
-    countLabel.textContent =
-      readyHolds.length === 0 ? '0 ready' : `${remainingCount} left to grab · ${readyHolds.length} total`;
-  }
-
-  if (readyHolds.length === 0) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <h3>No holds waiting on the Main Library shelf yet</h3>
-        <p>Open Picked for ${esc(getChildName())} or your Book Log and 1-click reserve books sitting on the shelf at Main!</p>
-        <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary" data-nav="discover">Picked for ${esc(getChildName())}</button>
-          <button type="button" class="btn btn-secondary" data-nav="log">Open Book Log</button>
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  const allGrabbed = readyHolds.every((i) => i.grabbed);
-  const rowsHtml = readyHolds
-    .map((item) => {
-      const deadline = formatDateFriendly(item.pickupBy);
-      return `
-        <div class="pickup-row ${item.grabbed ? 'grabbed' : ''}" data-hold-id="${esc(item.id)}">
-          ${clickableCoverMarkup(item, 'book-cover-sm')}
-          <div class="book-info">
-            <h3 class="book-title">
-              <button type="button" class="book-title-btn" data-open-book="1" data-bib-id="${esc(item.bibId || '')}" data-book-title="${esc(item.title)}" data-book-author="${esc(item.author || '')}">
-                ${esc(item.title)}
-              </button>
-            </h3>
-            <p class="book-author">
-              ${
-                item.author
-                  ? `<button type="button" class="book-author-btn" data-open-author="${esc(item.author)}">${esc(item.author)}</button>`
-                  : 'San Mateo Main Library'
-              }
-            </p>
-            <div class="book-badges">
-              <span class="tag tag-shelf">Shelf: ${esc(item.shelfName)}</span>
-              <span class="tag">${esc(item.format || 'Picture Book')}</span>
-              ${
-                deadline
-                  ? `<span class="tag ${deadline.urgent ? 'tag-urgent' : 'tag-deadline'}">${esc(deadline.label)}</span>`
-                  : ''
-              }
-            </div>
-          </div>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <button
-              type="button"
-              class="rate-pill-btn"
-              data-quick-rate-hold="${esc(item.id)}"
-              data-rate-val="loved"
-              title="Loved it ❤️ — save to Book Log"
-            >
-              ❤️
-            </button>
-            <button
-              type="button"
-              class="rate-pill-btn"
-              data-quick-rate-hold="${esc(item.id)}"
-              data-rate-val="skip"
-              title="Didn't love 👎 — hide from future picks"
-            >
-              👎
-            </button>
-            <button
-              type="button"
-              class="grab-btn ${item.grabbed ? 'grabbed' : ''}"
-              data-toggle-grab="${esc(item.id)}"
-              aria-pressed="${item.grabbed ? 'true' : 'false'}"
-            >
-              <span>${item.grabbed ? '✓ Grabbed' : 'Mark Grabbed'}</span>
-            </button>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  container.innerHTML = `
-    <article class="pickup-group">
-      ${
-        allGrabbed
-          ? `<div class="all-grabbed-banner">All ${readyHolds.length} ${readyHolds.length === 1 ? 'book' : 'books'} grabbed! Head to self-checkout on the 1st floor and you’re good to go.</div>`
-          : ''
-      }
-      <div class="pickup-list">${rowsHtml}</div>
-    </article>
-  `;
-
-  container.querySelectorAll('[data-toggle-grab]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const hold = d.holds.find((h) => h.id === btn.dataset.toggleGrab);
-      if (hold) {
-        hold.grabbed = !hold.grabbed;
-        renderReadyHolds(d);
-      }
-      try {
-        await api(`/api/holds/${encodeURIComponent(btn.dataset.toggleGrab)}/grab`, { method: 'PATCH', body: {} });
-      } catch (err) {
-        if (hold) hold.grabbed = !hold.grabbed;
-        renderReadyHolds(d);
-        showToast(err.message);
-      }
-    });
-  });
-
-  container.querySelectorAll('[data-quick-rate-hold]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const hold = readyHolds.find((h) => h.id === btn.dataset.quickRateHold);
-      const val = btn.dataset.rateVal;
-      if (!hold) return;
-      showToast(val === 'loved' ? `Marked “${hold.title}” as Loved ❤️!` : `Marked “${hold.title}” as Didn’t Love 👎`);
-      optimisticAddBookToLog({
-        title: hold.title,
-        author: hold.author,
-        status: val,
-        coverUrl: hold.coverUrl,
-        catalogUrl: hold.catalogUrl,
-        bibId: hold.bibId,
-      });
-    });
-  });
-}
-
-function renderWaitingHolds(d) {
-  const container = document.getElementById('waiting-holds-container');
-  const countLabel = document.getElementById('waiting-count-label');
-  if (!container) return;
-
-  const waiting = d.holds.filter((h) => h.status !== 'ready');
-  if (countLabel) {
-    countLabel.textContent = `${waiting.length} ${waiting.length === 1 ? 'title' : 'titles'}`;
-  }
-
-  if (waiting.length === 0) {
-    container.innerHTML = `<p class="meta-caption">No books currently in transit or waiting in line.</p>`;
-    return;
-  }
-
-  container.innerHTML = waiting
-    .map((item) => {
-      const statusBadge =
-        item.status === 'in_transit'
-          ? `<span class="tag tag-transit">In transit to Main Library</span>`
-          : item.status === 'paused'
-            ? `<span class="tag">Paused</span>`
-            : `<span class="tag">${
-                item.queuePosition
-                  ? `#${item.queuePosition}${item.totalHolds ? ` of ${item.totalHolds}` : ''} in line`
-                  : 'Waiting in queue'
-              }</span>`;
-
-      return `
-        <article class="waiting-card">
-          ${clickableCoverMarkup(item, 'book-cover-sm')}
-          <div class="waiting-card-body">
-            <h3 class="book-title">
-              <button type="button" class="book-title-btn" data-open-book="1" data-bib-id="${esc(item.bibId || '')}" data-book-title="${esc(item.title)}" data-book-author="${esc(item.author || '')}">
-                ${esc(item.title)}
-              </button>
-            </h3>
-            <p class="book-author">
-              ${
-                item.author
-                  ? `<button type="button" class="book-author-btn" data-open-author="${esc(item.author)}">${esc(item.author)}</button>`
-                  : 'San Mateo Main Library'
-              }
-            </p>
-            <div class="book-badges">
-              ${statusBadge}
-              <span class="tag">${esc(item.format || 'Picture Book')}</span>
-            </div>
-            <div class="waiting-card-actions">
-              <a class="btn btn-ghost btn-sm" href="${esc(safeUrl(item.catalogUrl))}" target="_blank" rel="noopener noreferrer">
-                Catalog ↗
-              </a>
-              ${
-                item.isDemo
-                  ? `<button type="button" class="btn btn-ghost btn-sm" data-mark-ready="${esc(item.id)}">Simulate Ready</button>`
-                  : ''
-              }
-              <button type="button" class="btn btn-danger-ghost btn-sm" data-cancel-hold="${esc(item.id)}">
-                Cancel
-              </button>
-            </div>
-          </div>
-        </article>
-      `;
-    })
-    .join('');
-
-  container.querySelectorAll('[data-cancel-hold]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      btn.textContent = 'Cancelling…';
-      try {
-        await api(`/api/holds/${encodeURIComponent(btn.dataset.cancelHold)}`, { method: 'DELETE' });
-        showToast('Hold cancelled.');
-        await loadDashboard();
-      } catch (err) {
-        btn.disabled = false;
-        btn.textContent = 'Cancel';
-        showToast(err.message);
-      }
-    });
-  });
-
-  container.querySelectorAll('[data-mark-ready]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      try {
-        await api(`/api/holds/${encodeURIComponent(btn.dataset.markReady)}`, {
-          method: 'PATCH',
-          body: { status: 'ready' },
-        });
-        showToast('Moved to Ready on Hold Shelf!');
-        await loadDashboard();
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-  });
+  renderAllViews();
 }
 
 /* ==========================================================================
-   Rendering: Curated Family Book Log (Instant Optimistic Rating + Search Picker)
-   ========================================================================== */
-
-function updateBatchBar() {
-  const bar = document.getElementById('batch-reserve-bar');
-  const countEl = document.getElementById('batch-count-text');
-  const reserveBtn = document.getElementById('btn-batch-reserve');
-  if (!bar) return;
-
-  const count = state.selectedLogIds.size;
-  const shouldShow = state.activeView === 'log' && count > 0;
-  bar.classList.toggle('hidden', !shouldShow);
-
-  if (countEl) {
-    countEl.textContent = `${count} ${count === 1 ? 'book' : 'books'} selected`;
-  }
-  if (reserveBtn) {
-    reserveBtn.textContent = `Reserve ${count} at Main`;
-  }
-}
-
-function renderAutocompleteResults() {
-  const container = document.getElementById('log-search-results');
-  const q = document.getElementById('log-search-input')?.value.trim() || '';
-  if (!container) return;
-
-  if (q.length < 2) {
-    container.innerHTML = `
-      <p class="meta-caption">
-        Start typing or tap <strong>📷 Scan ISBN</strong> to search San Mateo Main Library &amp; add in 1 tap.
-      </p>
-    `;
-    return;
-  }
-
-  if (state.autocompleteResults.length === 0) {
-    container.innerHTML = `
-      <p class="meta-caption">
-        No catalog matches found for “${esc(q)}”. Open “Can’t find a title?” below to add a custom book manually.
-      </p>
-    `;
-    return;
-  }
-
-  container.innerHTML = state.autocompleteResults
-    .map((book, idx) => {
-      const existing = findLoggedEntryByTitle(book.title);
-      let availTag = '';
-      if (book.onShelfAtMain) {
-        availTag = `<span class="tag tag-available">✓ On shelf at Main</span>`;
-      } else if (book.status === 'AVAILABLE') {
-        availTag = `<span class="tag tag-shelf">Ships free to Main</span>`;
-      } else if (book.status === 'CHECKED_OUT') {
-        availTag = `<span class="tag tag-transit">Waitlist</span>`;
-      }
-
-      const existingBadge = existing
-        ? `<span class="tag tag-reason">✓ In Log (${esc(formatLogStatusBadge(existing.status).text)})</span>`
-        : '';
-
-      return `
-        <div class="autocomplete-item">
-          ${clickableCoverMarkup(book, 'book-cover-xs')}
-          <div class="book-info">
-            <div>
-              <button
-                type="button"
-                class="book-title-btn"
-                data-open-book="1"
-                data-bib-id="${esc(book.bibId || '')}"
-                data-book-title="${esc(book.title)}"
-                data-book-author="${esc(book.author || '')}"
-              >
-                ${esc(book.title)}
-              </button>
-            </div>
-            <div class="meta-caption">
-              ${esc(book.author || 'Unknown Author')}${book.year ? ` · ${esc(book.year)}` : ''}
-            </div>
-            <div class="book-badges" style="margin-top:4px;">
-              ${availTag}
-              ${existingBadge}
-            </div>
-          </div>
-          <div>
-            ${
-              existing
-                ? `<button type="button" class="btn btn-ghost btn-sm" disabled>Added ✓</button>`
-                : `<button type="button" class="btn btn-primary btn-sm" data-pick-autocomplete="${idx}">+ Add</button>`
-            }
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  container.querySelectorAll('[data-pick-autocomplete]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const book = state.autocompleteResults[Number(btn.dataset.pickAutocomplete)];
-      if (!book) return;
-      const chosenStatus = document.getElementById('log-picker-status')?.value || 'to_borrow';
-      const chosenReader = document.getElementById('log-picker-reader')?.value || '4-Year-Old';
-      const isParent = /parent|adult/i.test(chosenReader);
-      showToast(`Added “${book.title}” to your Book Log!`);
-      optimisticAddBookToLog({
-        title: book.title,
-        author: book.author,
-        reader: chosenReader,
-        status: chosenStatus,
-        source: 'Added by Us',
-        theme: isParent
-          ? 'Adult Fiction / Nonfiction'
-          : book.format === 'Graphic Novel'
-            ? 'Early Graphic Novels'
-            : 'Picture Book',
-        coverUrl: book.coverUrl,
-        catalogUrl: book.catalogUrl,
-        bibId: book.bibId,
-        onShelfAtMain: book.onShelfAtMain,
-        availableCopies: book.availableCopies,
-        holdsCount: book.holdsCount,
-        rating: book.rating,
-      });
-    });
-  });
-}
-
-async function runBookLogAutocomplete(query) {
-  const clean = String(query || '').trim();
-  const container = document.getElementById('log-search-results');
-  if (clean.length < 2) {
-    state.autocompleteResults = [];
-    renderAutocompleteResults();
-    return;
-  }
-
-  const reader = document.getElementById('log-picker-reader')?.value || '4-Year-Old';
-  const seq = ++state.autocompleteSeq;
-  if (container) {
-    container.innerHTML = `<p class="meta-caption">Searching San Mateo Main Library for “${esc(clean)}”…</p>`;
-  }
-
-  try {
-    const data = await api(
-      `/api/catalog/autocomplete?q=${encodeURIComponent(clean)}&reader=${encodeURIComponent(reader)}`
-    );
-    if (seq !== state.autocompleteSeq) return;
-    state.autocompleteResults = data.results || [];
-    renderAutocompleteResults();
-  } catch (err) {
-    if (seq !== state.autocompleteSeq) return;
-    if (container) container.innerHTML = `<p class="form-error">${esc(err.message)}</p>`;
-  }
-}
-
-async function handleIsbnImageFile(file) {
-  if (!file) return;
-  const searchInput = document.getElementById('log-search-input');
-  const drawer = document.getElementById('add-book-drawer');
-  if (drawer) drawer.open = true;
-
-  if (typeof window.BarcodeDetector !== 'function') {
-    if (searchInput) {
-      searchInput.focus();
-      searchInput.placeholder = 'Type or Live-Text scan 13-digit ISBN (978…)…';
-    }
-    showToast('Camera barcode API unavailable in this browser — tap the search box to type or iOS Scan Text the 978 ISBN!');
-    return;
-  }
-
-  const scanBtn = document.getElementById('btn-scan-isbn');
-  const origLabel = scanBtn?.textContent;
-  if (scanBtn) {
-    scanBtn.disabled = true;
-    scanBtn.textContent = 'Scanning…';
-  }
-
-  try {
-    const detector = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a'] });
-    const bitmap = await createImageBitmap(file);
-    let codes = await detector.detect(bitmap);
-
-    // If full-frame photo missed a small barcode, retry bottom-half center crop
-    if ((!codes || codes.length === 0) && bitmap.width > 200 && bitmap.height > 200) {
-      const cropped = await createImageBitmap(
-        file,
-        Math.floor(bitmap.width * 0.1),
-        Math.floor(bitmap.height * 0.4),
-        Math.floor(bitmap.width * 0.8),
-        Math.floor(bitmap.height * 0.55)
-      );
-      codes = await detector.detect(cropped);
-      cropped.close?.();
-    }
-    bitmap.close?.();
-
-    const isbnHit = (codes || []).find((c) => /^97[89]\d{10}$/.test(String(c.rawValue || '').trim())) || codes?.[0];
-    if (isbnHit?.rawValue) {
-      const code = String(isbnHit.rawValue).trim();
-      if (searchInput) searchInput.value = code;
-      showToast(`Scanned ISBN ${code} — looking up San Mateo Main Library!`);
-      await runBookLogAutocomplete(code);
-    } else {
-      showToast('Couldn’t spot a clear 978 ISBN barcode — try moving closer or typing the ISBN.');
-      searchInput?.focus();
-    }
-  } catch {
-    showToast('Couldn’t read barcode from photo — type the 13-digit 978 ISBN above.');
-    searchInput?.focus();
-  } finally {
-    if (scanBtn) {
-      scanBtn.disabled = false;
-      scanBtn.textContent = origLabel || '📷 Scan ISBN';
-    }
-  }
-}
-
-function renderBookLog(d) {
-  const container = document.getElementById('book-log-list');
-  const caption = document.getElementById('log-count-caption');
-  const scoutMeta = document.getElementById('scout-meta-text');
-  const openSheetBtn = document.getElementById('log-open-sheet-btn');
-  if (!container || !d) return;
-
-  if (scoutMeta) {
-    scoutMeta.textContent = d.settings.lastScoutAt
-      ? `Last scouted ${formatRelativeTime(d.settings.lastScoutAt)} · Auto-adds vetted kids books monthly`
-      : `Automatically finds vetted new picture books every month for your Book Log`;
-  }
-
-  if (openSheetBtn) {
-    const cleanSheetUrl = safeUrl(d.settings.googleSheetUrl, '');
-    if (cleanSheetUrl) {
-      openSheetBtn.href = cleanSheetUrl;
-      openSheetBtn.classList.remove('hidden');
-    } else {
-      openSheetBtn.classList.add('hidden');
-    }
-  }
-
-  const all = d.bookLog || [];
-  const validToBorrowIds = new Set(all.filter((b) => b.status === 'to_borrow').map((b) => b.id));
-  for (const id of [...state.selectedLogIds]) {
-    if (!validToBorrowIds.has(id)) state.selectedLogIds.delete(id);
-  }
-
-  const searchLower = state.logSearchText.toLowerCase().trim();
-  const filtered = all.filter((entry) => {
-    if (searchLower) {
-      const hay = `${entry.title} ${entry.author} ${entry.theme || ''} ${entry.source || ''} ${entry.reader || ''}`.toLowerCase();
-      if (!hay.includes(searchLower)) return false;
-    }
-    if (state.logFilter === 'to_borrow') return entry.status === 'to_borrow';
-    if (state.logFilter === 'on_shelf_main') {
-      return entry.status === 'to_borrow' && entry.smplAvailability?.status === 'on_shelf_main';
-    }
-    if (state.logFilter === 'awards') {
-      return entry.status === 'to_borrow' && /nyt|b&n|caldecott/i.test(entry.source || '');
-    }
-    if (state.logFilter === 'loved') return entry.status === 'loved' || entry.status === 'liked';
-    if (state.logFilter === 'parents') return /parent|adult/i.test(entry.reader || '');
-    if (state.logFilter === 'scout') return /scout/i.test(entry.source || '');
-    return true;
-  });
-
-  const availOrder = { on_shelf_main: 0, available_system: 1, waitlist: 2, not_found: 3 };
-  filtered.sort((a, b) => {
-    const oa = a.smplAvailability ? availOrder[a.smplAvailability.status] ?? 4 : 4;
-    const ob = b.smplAvailability ? availOrder[b.smplAvailability.status] ?? 4 : 4;
-    return oa - ob;
-  });
-
-  if (caption) {
-    const onShelf = d.summary.onShelfAtMainCount || 0;
-    caption.textContent = `${filtered.length} shown${onShelf ? ` · ${onShelf} on shelf at Main` : ''}`;
-  }
-
-  if (filtered.length === 0) {
-    const emptyMsg = searchLower
-      ? `No books in this filter match “${state.logSearchText}”. Try switching to All Books or searching above to add it!`
-      : state.logFilter === 'on_shelf_main'
-        ? 'Tap “Check Main Library” above to scan live San Mateo Main Library shelf availability across your To Borrow books!'
-        : state.logFilter === 'parents'
-          ? 'Open “+ Search, Scan ISBN & Add a Book” above and choose “For: Parents / Adults” to track & reserve your own reads!'
-          : state.logFilter === 'scout'
-            ? 'Tap “✦ Scout New Books” above to pull fresh vetted picture books from San Mateo Main right now!'
-            : 'Open “+ Search, Scan ISBN & Add a Book” above or browse Discover to add fresh picks.';
-    container.innerHTML = `
-      <div class="empty-state">
-        <h3>No books in this view</h3>
-        <p>${esc(emptyMsg)}</p>
-      </div>
-    `;
-    return;
-  }
-
-  container.innerHTML = filtered
-    .map((entry) => {
-      const st = formatLogStatusBadge(entry.status);
-      const canSelect = entry.status === 'to_borrow';
-      const isSelected = state.selectedLogIds.has(entry.id);
-      const avail = entry.smplAvailability;
-      const effectiveBibId = entry.bibId || avail?.bibId || '';
-      const isParentBook = /parent|adult/i.test(entry.reader || '');
-
-      let availBadge = '';
-      if (avail) {
-        if (avail.status === 'on_shelf_main') {
-          availBadge = `<span class="tag tag-available">✓ On shelf at Main (${avail.availableCopies || 1} avail)</span>`;
-        } else if (avail.status === 'available_system') {
-          availBadge = `<span class="tag tag-shelf">Ships free to Main (${avail.availableCopies || 1} avail)</span>`;
-        } else if (avail.status === 'waitlist') {
-          availBadge = `<span class="tag tag-transit">Waitlist (${avail.holdsCount || 1} holds)</span>`;
-        }
-      }
-
-      const ratingBadge =
-        avail?.rating && avail.rating > 0
-          ? `<span class="tag tag-rating" title="BiblioCommons library reader rating">★ ${avail.rating.toFixed(1)}</span>`
-          : '';
-      const readerBadge = isParentBook ? `<span class="tag tag-reader">Parents</span>` : '';
-
-      return `
-        <article class="log-card ${isSelected ? 'selected' : ''} ${canSelect ? '' : 'no-checkbox'}">
-          ${
-            canSelect
-              ? `
-                <label class="select-box-label" aria-label="Select ${esc(entry.title)} to reserve">
-                  <input type="checkbox" data-select-log="${esc(entry.id)}" ${isSelected ? 'checked' : ''} />
-                </label>
-              `
-              : ''
-          }
-          ${clickableCoverMarkup({ ...entry, bibId: effectiveBibId }, 'book-cover-sm', entry.id)}
-          <div class="book-info">
-            <h3 class="book-title">
-              <button
-                type="button"
-                class="book-title-btn"
-                data-open-book="1"
-                data-bib-id="${esc(effectiveBibId)}"
-                data-book-title="${esc(entry.title)}"
-                data-book-author="${esc(entry.author || '')}"
-              >
-                ${esc(entry.title)}
-              </button>
-            </h3>
-            <p class="book-author">
-              ${
-                entry.author
-                  ? `<button type="button" class="book-author-btn" data-open-author="${esc(entry.author)}">${esc(entry.author)}</button>`
-                  : 'Author not listed'
-              }
-            </p>
-            <div class="book-badges">
-              ${readerBadge}
-              ${availBadge}
-              ${entry.source ? `<span class="tag tag-source">${esc(entry.source)}</span>` : ''}
-              ${!canSelect ? `<span class="tag ${st.cls}">${esc(st.text)}</span>` : ''}
-              ${ratingBadge}
-              ${entry.theme ? `<span class="tag">${esc(entry.theme)}</span>` : ''}
-            </div>
-            ${entry.notes ? `<p class="log-note">${esc(entry.notes)}</p>` : ''}
-          </div>
-          <div class="log-card-actions">
-            <button
-              type="button"
-              class="rate-pill-btn ${entry.status === 'loved' ? 'active' : ''}"
-              data-rate-log="${esc(entry.id)}"
-              data-rate-status="loved"
-              title="Mark as Loved ❤️"
-            >
-              ❤️
-            </button>
-            <button
-              type="button"
-              class="rate-pill-btn ${entry.status === 'skip' ? 'active' : ''}"
-              data-rate-log="${esc(entry.id)}"
-              data-rate-status="skip"
-              title="Didn't love 👎"
-            >
-              👎
-            </button>
-            ${
-              canSelect
-                ? `<button type="button" class="btn btn-primary btn-sm" data-log-reserve="${esc(entry.id)}">Reserve</button>`
-                : `<button type="button" class="btn btn-secondary btn-sm" data-open-book="1" data-bib-id="${esc(effectiveBibId)}" data-book-title="${esc(entry.title)}" data-book-author="${esc(entry.author || '')}">Explore</button>`
-            }
-          </div>
-        </article>
-      `;
-    })
-    .join('');
-
-  container.querySelectorAll('[data-select-log]').forEach((cb) => {
-    cb.addEventListener('change', () => {
-      const id = cb.dataset.selectLog;
-      if (cb.checked) state.selectedLogIds.add(id);
-      else state.selectedLogIds.delete(id);
-      cb.closest('.log-card')?.classList.toggle('selected', cb.checked);
-      updateBatchBar();
-    });
-  });
-
-  // Instant 0ms optimistic rating!
-  container.querySelectorAll('[data-rate-log]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      optimisticRateLog(btn.dataset.rateLog, btn.dataset.rateStatus);
-    });
-  });
-
-  container.querySelectorAll('[data-log-reserve]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const entry = all.find((b) => b.id === btn.dataset.logReserve);
-      if (!entry) return;
-      btn.disabled = true;
-      btn.textContent = 'Reserving…';
-      try {
-        const res = await api('/api/holds/place', {
-          method: 'POST',
-          body: {
-            title: entry.title,
-            author: entry.author,
-            reader: entry.reader || '4-Year-Old',
-            format: entry.theme || 'Picture Book',
-            coverUrl: entry.coverUrl,
-            bibId: entry.bibId || entry.smplAvailability?.bibId || '',
-            catalogUrl: entry.catalogUrl,
-          },
-        });
-        state.selectedLogIds.delete(entry.id);
-        showToast(res.message || `Reserved “${entry.title}” at Main Library!`);
-        await loadDashboard();
-      } catch (err) {
-        btn.disabled = false;
-        btn.textContent = 'Reserve';
-        showToast(err.message, err.fallbackUrl ? { url: err.fallbackUrl, label: 'Reserve on SMPL' } : null);
-      }
-    });
-  });
-}
-
-/* ==========================================================================
-   Rendering: Discover Books (Picked for Liam, NYT & B&N Best, Themes, Similar)
+   TAB 1: DISCOVER (Picked for Liam, Award Winners, New Finds, Themes, Search)
    ========================================================================== */
 
 function populateCardSelector(d) {
@@ -1258,17 +607,19 @@ function switchDiscoverMode(mode) {
   });
   document.getElementById('panel-foryou')?.classList.toggle('hidden', mode !== 'foryou');
   document.getElementById('panel-feeds')?.classList.toggle('hidden', mode !== 'feeds');
+  document.getElementById('panel-newfinds')?.classList.toggle('hidden', mode !== 'newfinds');
   document.getElementById('panel-aisles')?.classList.toggle('hidden', mode !== 'aisles');
   document.getElementById('similar-form')?.classList.toggle('hidden', mode !== 'similar');
   document.getElementById('catalog-search-form')?.classList.toggle('hidden', mode !== 'search');
 
   const shuffleBtn = document.getElementById('btn-shuffle-picks');
   if (shuffleBtn) {
-    shuffleBtn.classList.toggle('hidden', mode !== 'foryou' && mode !== 'aisles');
-    shuffleBtn.textContent = mode === 'foryou' ? '↻ Next 6 Picks' : '↻ More Shelf Picks';
+    const canPage = mode === 'foryou' || mode === 'aisles' || mode === 'newfinds';
+    shuffleBtn.classList.toggle('hidden', !canPage);
+    shuffleBtn.textContent = mode === 'foryou' ? '↻ Show 6 More' : '↻ Load More';
   }
 
-  if (mode === 'foryou' || mode === 'feeds' || mode === 'aisles') {
+  if (mode === 'foryou' || mode === 'feeds' || mode === 'newfinds' || mode === 'aisles') {
     loadCurrentDiscoverMode();
   }
 }
@@ -1276,6 +627,7 @@ function switchDiscoverMode(mode) {
 function loadCurrentDiscoverMode() {
   if (state.discoverMode === 'foryou') loadForYouPicks();
   else if (state.discoverMode === 'feeds') loadAwardFeed(state.activeFeed);
+  else if (state.discoverMode === 'newfinds') loadNewFinds(state.newFindsPage);
   else if (state.discoverMode === 'aisles') loadCuratedAisle(state.activeAisle, state.aislePage);
   else if (state.discoverMode === 'similar') {
     const q = document.getElementById('similar-query')?.value.trim();
@@ -1290,12 +642,10 @@ async function loadForYouPicks() {
   const container = document.getElementById('discover-results');
   const sourceEl = document.getElementById('discover-source-label');
   if (container) {
-    container.innerHTML = `<p class="meta-caption">Curating 6 high-confidence next reads for ${esc(getChildName())}…</p>`;
+    container.innerHTML = `<p class="meta-caption">Finding 6 personalized next reads for ${esc(getChildName())}…</p>`;
   }
   try {
-    const data = await api(
-      `/api/catalog/for-you?mainOnly=${state.mainOnly}&offset=${state.forYouOffset}`
-    );
+    const data = await api(`/api/catalog/for-you?mainOnly=${state.mainOnly}&offset=${state.forYouOffset}`);
     state.discoverResults = data.results || [];
     if (sourceEl) sourceEl.textContent = data.sourceLabel || '';
     renderDiscoverResults();
@@ -1316,7 +666,21 @@ async function loadAwardFeed(feedId) {
     if (sourceEl) sourceEl.textContent = data.sourceLabel || '';
     renderDiscoverResults();
   } catch (err) {
-    if (container) container.innerHTML = `<div class="empty-state"><h3>Couldn’t load award feed</h3><p>${esc(err.message)}</p></div>`;
+    if (container) container.innerHTML = `<div class="empty-state"><h3>Couldn’t load award winners</h3><p>${esc(err.message)}</p></div>`;
+  }
+}
+
+async function loadNewFinds(page = 1) {
+  const container = document.getElementById('discover-results');
+  const sourceEl = document.getElementById('discover-source-label');
+  if (container) container.innerHTML = `<p class="meta-caption">Checking brand-new picture books at San Mateo Main…</p>`;
+  try {
+    const data = await api(`/api/catalog/new-finds?mainOnly=${state.mainOnly}&hideRead=${state.hideRead}&page=${page}`);
+    state.discoverResults = data.results || [];
+    if (sourceEl) sourceEl.textContent = data.sourceLabel || '';
+    renderDiscoverResults();
+  } catch (err) {
+    if (container) container.innerHTML = `<div class="empty-state"><h3>Couldn’t load New Finds</h3><p>${esc(err.message)}</p></div>`;
   }
 }
 
@@ -1332,7 +696,7 @@ async function loadCuratedAisle(aisleId, page = 1) {
     if (sourceEl) sourceEl.textContent = data.sourceLabel || '';
     renderDiscoverResults();
   } catch (err) {
-    if (container) container.innerHTML = `<div class="empty-state"><h3>Couldn’t load shelf</h3><p>${esc(err.message)}</p></div>`;
+    if (container) container.innerHTML = `<div class="empty-state"><h3>Couldn’t load theme</h3><p>${esc(err.message)}</p></div>`;
   }
 }
 
@@ -1344,7 +708,7 @@ async function runSimilarSearch(queryOverride) {
 
   const container = document.getElementById('discover-results');
   const sourceEl = document.getElementById('discover-source-label');
-  if (container) container.innerHTML = `<p class="meta-caption">Finding librarian read-alikes for “${esc(query)}”…</p>`;
+  if (container) container.innerHTML = `<p class="meta-caption">Finding books similar to “${esc(query)}”…</p>`;
   try {
     const data = await api(
       `/api/catalog/similar?q=${encodeURIComponent(query.trim())}&mainOnly=${state.mainOnly}&hideRead=${state.hideRead}`
@@ -1382,16 +746,16 @@ async function runCatalogSearch(queryOverride) {
 
 function renderDiscoverResults() {
   const container = document.getElementById('discover-results');
-  if (!container) return;
-
+  if (!container || !state.dashboard) return;
   if (state.discoverResults.length === 0) {
+    if (!container.innerHTML || container.innerHTML.includes('meta-caption')) return;
     container.innerHTML = `
       <div class="empty-state">
         <h3>No unread copies on the Main shelf right now</h3>
-        <p>Turn off “On shelf at Main now” to include copies shipped free from sister Peninsula libraries in 1–2 days.</p>
+        <p>Uncheck “On shelf at Main now” to include copies that ship free from sister Peninsula libraries in 1–2 days.</p>
         ${
           state.mainOnly
-            ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-empty-show-all">Include Free Ship-to-Main Copies</button>`
+            ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-empty-show-all">Show All Available Copies</button>`
             : ''
         }
       </div>
@@ -1408,20 +772,35 @@ function renderDiscoverResults() {
   container.innerHTML = state.discoverResults
     .map((book, idx) => {
       const existing = findLoggedEntryByTitle(book.title);
-      let availBadge = `<span class="tag">San Mateo Catalog</span>`;
+      let availBadge = `<span class="tag">Library Catalog</span>`;
       if (book.onShelfAtMain) {
-        availBadge = `<span class="tag tag-available">✓ On shelf at Main${book.availableCopies ? ` · ${book.availableCopies} avail` : ''}</span>`;
+        availBadge = `<span class="tag tag-available">✓ On shelf now${book.availableCopies ? ` (${book.availableCopies})` : ''}</span>`;
       } else if (book.status === 'AVAILABLE') {
-        availBadge = `<span class="tag tag-shelf">Ships free to Main${book.availableCopies ? ` · ${book.availableCopies} avail` : ''}</span>`;
+        availBadge = `<span class="tag tag-shelf">Ships free to Main</span>`;
       } else if (book.status === 'CHECKED_OUT') {
         availBadge = `<span class="tag tag-transit">Waitlist · ${book.holdsCount ?? 0} holds</span>`;
       }
 
       const ratingBadge =
         book.rating && book.rating > 0
-          ? `<span class="tag tag-rating" title="BiblioCommons public library community rating">★ ${book.rating.toFixed(1)}${book.ratingCount ? ` (${book.ratingCount})` : ''}</span>`
+          ? `<span class="tag tag-rating" title="Library reader rating">★ ${book.rating.toFixed(1)}</span>`
           : '';
       const reasonBadge = book.matchReason ? `<span class="tag tag-reason">${esc(book.matchReason)}</span>` : '';
+
+      let pileBtnLabel = '+ Book Pile';
+      let pileBtnDisabled = false;
+      if (existing) {
+        if (existing.status === 'to_borrow') {
+          pileBtnLabel = '✓ In Book Pile';
+          pileBtnDisabled = true;
+        } else if (existing.status === 'on_hold' || existing.status === 'checked_out') {
+          pileBtnLabel = 'On Hold Shelf';
+          pileBtnDisabled = true;
+        } else {
+          pileBtnLabel = `✓ ${formatStatusBadge(existing.status).text}`;
+          pileBtnDisabled = true;
+        }
+      }
 
       return `
         <article class="book-card">
@@ -1457,16 +836,16 @@ function renderDiscoverResults() {
             </div>
           </div>
           <div class="book-card-actions">
-            <button type="button" class="btn btn-primary btn-sm" data-reserve-idx="${idx}">
-              Reserve at Main
-            </button>
             <button
               type="button"
-              class="btn btn-secondary btn-sm"
-              data-addlog-idx="${idx}"
-              ${existing ? 'disabled' : ''}
+              class="btn btn-primary btn-sm"
+              data-addpile-idx="${idx}"
+              ${pileBtnDisabled ? 'disabled' : ''}
             >
-              ${existing ? '✓ In Log' : '+ Book Log'}
+              ${esc(pileBtnLabel)}
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" data-reserve-idx="${idx}">
+              Place Hold
             </button>
             <button
               type="button"
@@ -1475,9 +854,8 @@ function renderDiscoverResults() {
               data-bib-id="${esc(book.bibId || '')}"
               data-book-title="${esc(book.title)}"
               data-book-author="${esc(book.author || '')}"
-              title="Explore series, author & similar books"
             >
-              Series &amp; More →
+              Details →
             </button>
           </div>
         </article>
@@ -1485,13 +863,42 @@ function renderDiscoverResults() {
     })
     .join('');
 
+  container.querySelectorAll('[data-addpile-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const book = state.discoverResults[Number(btn.dataset.addpileIdx)];
+      if (!book) return;
+      const isAdultSearch =
+        state.discoverMode === 'search' && document.getElementById('search-audience-select')?.value === 'adult';
+      showToast(`Saved “${book.title}” to your Book Pile!`);
+      optimisticAddBook({
+        title: book.title,
+        author: book.author,
+        reader: isAdultSearch ? 'Parents' : '4-Year-Old',
+        status: 'to_borrow',
+        source: 'From Discover',
+        theme: isAdultSearch
+          ? 'Grown-Up Read'
+          : book.format === 'Graphic Novel'
+            ? 'Early Graphic Novels'
+            : 'Picture Book',
+        coverUrl: book.coverUrl,
+        catalogUrl: book.catalogUrl,
+        bibId: book.bibId,
+        onShelfAtMain: book.onShelfAtMain,
+        availableCopies: book.availableCopies,
+        holdsCount: book.holdsCount,
+        rating: book.rating,
+      });
+    });
+  });
+
   container.querySelectorAll('[data-reserve-idx]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const book = state.discoverResults[Number(btn.dataset.reserveIdx)];
       if (!book) return;
       const cardId = document.getElementById('reserve-card-select')?.value || '';
       btn.disabled = true;
-      btn.textContent = 'Reserving…';
+      btn.textContent = 'Placing Hold…';
       try {
         const res = await api('/api/holds/place', {
           method: 'POST',
@@ -1505,30 +912,133 @@ function renderDiscoverResults() {
             cardId,
           },
         });
-        btn.textContent = '✓ Reserved';
-        showToast(res.message || 'Reserved at San Mateo Main Library!');
+        btn.textContent = '✓ On Hold';
+        showToast(res.message || 'Hold placed! Check your Hold Shelf tab.');
         await loadDashboard();
       } catch (err) {
         btn.disabled = false;
-        btn.textContent = 'Reserve at Main';
-        showToast(err.message, err.fallbackUrl ? { url: err.fallbackUrl, label: 'Place hold on SMPL' } : null);
+        btn.textContent = 'Place Hold';
+        showToast(err.message, err.fallbackUrl ? { url: err.fallbackUrl, label: 'Place hold on library site' } : null);
       }
     });
   });
+}
 
-  container.querySelectorAll('[data-addlog-idx]').forEach((btn) => {
+/* ==========================================================================
+   TAB 2: BOOK PILE (Manage ONLY Books You Saved to Borrow Next!)
+   ========================================================================== */
+
+function updateBatchBar() {
+  const bar = document.getElementById('batch-reserve-bar');
+  const countEl = document.getElementById('batch-count-text');
+  const reserveBtn = document.getElementById('btn-batch-reserve');
+  if (!bar) return;
+
+  const count = state.selectedPileIds.size;
+  const shouldShow = state.activeView === 'pile' && count > 0;
+  bar.classList.toggle('hidden', !shouldShow);
+
+  if (countEl) {
+    countEl.textContent = `${count} ${count === 1 ? 'book' : 'books'} selected`;
+  }
+  if (reserveBtn) {
+    reserveBtn.textContent = `Place Hold on ${count}`;
+  }
+}
+
+function renderAutocompleteResults() {
+  const container = document.getElementById('log-search-results');
+  const q = document.getElementById('log-search-input')?.value.trim() || '';
+  if (!container) return;
+
+  if (q.length < 2) {
+    container.innerHTML = `
+      <p class="meta-caption">
+        Start typing or tap <strong>📷 Scan ISBN</strong> to search San Mateo Main Library &amp; add to your Book Pile.
+      </p>
+    `;
+    return;
+  }
+
+  if (state.autocompleteResults.length === 0) {
+    container.innerHTML = `
+      <p class="meta-caption">
+        No catalog matches found for “${esc(q)}”. Open “Can’t find a title?” below to add a book manually.
+      </p>
+    `;
+    return;
+  }
+
+  container.innerHTML = state.autocompleteResults
+    .map((book, idx) => {
+      const existing = findLoggedEntryByTitle(book.title);
+      let availTag = '';
+      if (book.onShelfAtMain) {
+        availTag = `<span class="tag tag-available">✓ On shelf now</span>`;
+      } else if (book.status === 'AVAILABLE') {
+        availTag = `<span class="tag tag-shelf">Ships free to Main</span>`;
+      } else if (book.status === 'CHECKED_OUT') {
+        availTag = `<span class="tag tag-transit">Waitlist</span>`;
+      }
+
+      const existingBadge = existing
+        ? `<span class="tag tag-reason">${esc(formatStatusBadge(existing.status).text)}</span>`
+        : '';
+
+      return `
+        <div class="autocomplete-item">
+          ${clickableCoverMarkup(book, 'book-cover-xs')}
+          <div class="book-info">
+            <div>
+              <button
+                type="button"
+                class="book-title-btn"
+                data-open-book="1"
+                data-bib-id="${esc(book.bibId || '')}"
+                data-book-title="${esc(book.title)}"
+                data-book-author="${esc(book.author || '')}"
+              >
+                ${esc(book.title)}
+              </button>
+            </div>
+            <div class="meta-caption">
+              ${esc(book.author || 'Unknown Author')}${book.year ? ` · ${esc(book.year)}` : ''}
+            </div>
+            <div class="book-badges" style="margin-top:4px;">
+              ${availTag}
+              ${existingBadge}
+            </div>
+          </div>
+          <div>
+            ${
+              existing && existing.status === 'to_borrow'
+                ? `<button type="button" class="btn btn-ghost btn-sm" disabled>In Pile ✓</button>`
+                : `<button type="button" class="btn btn-primary btn-sm" data-pick-autocomplete="${idx}">+ Book Pile</button>`
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  container.querySelectorAll('[data-pick-autocomplete]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const book = state.discoverResults[Number(btn.dataset.addlogIdx)];
+      const book = state.autocompleteResults[Number(btn.dataset.pickAutocomplete)];
       if (!book) return;
-      btn.textContent = '✓ In Log';
-      btn.disabled = true;
-      showToast(`Added “${book.title}” to your Book Log!`);
-      optimisticAddBookToLog({
+      const chosenReader = document.getElementById('log-picker-reader')?.value || '4-Year-Old';
+      const isParent = isParentReader(chosenReader);
+      showToast(`Added “${book.title}” to your Book Pile!`);
+      optimisticAddBook({
         title: book.title,
         author: book.author,
+        reader: chosenReader,
         status: 'to_borrow',
-        source: book.matchReason && /NYT|B&N|Caldecott|SLJ/i.test(book.matchReason) ? book.matchReason : 'Discover Pick',
-        theme: book.format === 'Graphic Novel' ? 'Early Graphic Novels' : 'Picture Book',
+        source: 'Added by Us',
+        theme: isParent
+          ? 'Grown-Up Read'
+          : book.format === 'Graphic Novel'
+            ? 'Early Graphic Novels'
+            : 'Picture Book',
         coverUrl: book.coverUrl,
         catalogUrl: book.catalogUrl,
         bibId: book.bibId,
@@ -1541,8 +1051,1018 @@ function renderDiscoverResults() {
   });
 }
 
+async function runBookLogAutocomplete(query) {
+  const clean = String(query || '').trim();
+  const container = document.getElementById('log-search-results');
+  if (clean.length < 2) {
+    state.autocompleteResults = [];
+    renderAutocompleteResults();
+    return;
+  }
+
+  const reader = document.getElementById('log-picker-reader')?.value || '4-Year-Old';
+  const seq = ++state.autocompleteSeq;
+  if (container) {
+    container.innerHTML = `<p class="meta-caption">Searching San Mateo Main Library for “${esc(clean)}”…</p>`;
+  }
+
+  try {
+    const data = await api(
+      `/api/catalog/autocomplete?q=${encodeURIComponent(clean)}&reader=${encodeURIComponent(reader)}`
+    );
+    if (seq !== state.autocompleteSeq) return;
+    state.autocompleteResults = data.results || [];
+    renderAutocompleteResults();
+  } catch (err) {
+    if (seq !== state.autocompleteSeq) return;
+    if (container) container.innerHTML = `<p class="form-error">${esc(err.message)}</p>`;
+  }
+}
+
+async function handleIsbnImageFile(file) {
+  if (!file) return;
+  const searchInput = document.getElementById('log-search-input');
+  const drawer = document.getElementById('add-book-drawer');
+  if (drawer) drawer.open = true;
+
+  if (typeof window.BarcodeDetector !== 'function') {
+    if (searchInput) {
+      searchInput.focus();
+      searchInput.placeholder = 'Type or Live-Text scan 13-digit ISBN (978…)…';
+    }
+    showToast('Tap the search box to type or iPhone Scan Text the 13-digit 978 ISBN!');
+    return;
+  }
+
+  const scanBtn = document.getElementById('btn-scan-isbn');
+  const origLabel = scanBtn?.textContent;
+  if (scanBtn) {
+    scanBtn.disabled = true;
+    scanBtn.textContent = 'Scanning…';
+  }
+
+  try {
+    const detector = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a'] });
+    const bitmap = await createImageBitmap(file);
+    let codes = await detector.detect(bitmap);
+
+    if ((!codes || codes.length === 0) && bitmap.width > 200 && bitmap.height > 200) {
+      const cropped = await createImageBitmap(
+        file,
+        Math.floor(bitmap.width * 0.1),
+        Math.floor(bitmap.height * 0.4),
+        Math.floor(bitmap.width * 0.8),
+        Math.floor(bitmap.height * 0.55)
+      );
+      codes = await detector.detect(cropped);
+      cropped.close?.();
+    }
+    bitmap.close?.();
+
+    const isbnHit = (codes || []).find((c) => /^97[89]\d{10}$/.test(String(c.rawValue || '').trim())) || codes?.[0];
+    if (isbnHit?.rawValue) {
+      const code = String(isbnHit.rawValue).trim();
+      if (searchInput) searchInput.value = code;
+      showToast(`Scanned ISBN ${code} — looking up San Mateo Main Library!`);
+      await runBookLogAutocomplete(code);
+    } else {
+      showToast('Couldn’t spot a clear 978 ISBN barcode — try moving closer or typing the ISBN.');
+      searchInput?.focus();
+    }
+  } catch {
+    showToast('Couldn’t read barcode from photo — type the 13-digit 978 ISBN above.');
+    searchInput?.focus();
+  } finally {
+    if (scanBtn) {
+      scanBtn.disabled = false;
+      scanBtn.textContent = origLabel || '📷 Scan ISBN';
+    }
+  }
+}
+
+function renderBookPileView(d) {
+  const container = document.getElementById('book-pile-list');
+  const caption = document.getElementById('pile-count-caption');
+  if (!container || !d) return;
+
+  // Book Pile ONLY shows books saved to borrow (status === 'to_borrow')!
+  const allPile = (d.bookLog || []).filter((b) => b.status === 'to_borrow');
+  const validPileIds = new Set(allPile.map((b) => b.id));
+  for (const id of [...state.selectedPileIds]) {
+    if (!validPileIds.has(id)) state.selectedPileIds.delete(id);
+  }
+
+  const searchLower = state.pileSearchText.toLowerCase().trim();
+  const filtered = allPile.filter((entry) => {
+    if (searchLower) {
+      const hay = `${entry.title} ${entry.author} ${entry.theme || ''} ${entry.notes || ''}`.toLowerCase();
+      if (!hay.includes(searchLower)) return false;
+    }
+    if (state.pileFilter === 'on_shelf_main') {
+      return entry.smplAvailability?.status === 'on_shelf_main';
+    }
+    if (state.pileFilter === 'kids') {
+      return !isParentReader(entry.reader);
+    }
+    if (state.pileFilter === 'parents') {
+      return isParentReader(entry.reader);
+    }
+    return true;
+  });
+
+  const availOrder = { on_shelf_main: 0, available_system: 1, waitlist: 2, not_found: 3 };
+  if (state.pileSort === 'avail') {
+    filtered.sort((a, b) => {
+      const oa = a.smplAvailability ? availOrder[a.smplAvailability.status] ?? 4 : 4;
+      const ob = b.smplAvailability ? availOrder[b.smplAvailability.status] ?? 4 : 4;
+      return oa - ob;
+    });
+  } else if (state.pileSort === 'title') {
+    filtered.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+  } else if (state.pileSort === 'author') {
+    filtered.sort((a, b) => String(a.author || '').localeCompare(String(b.author || '')));
+  } else {
+    // 'recent' — preserve insertion order / newest date first
+    filtered.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  }
+
+  if (caption) {
+    const onShelf = d.summary.onShelfAtMainCount || 0;
+    caption.textContent = `${filtered.length} in pile${onShelf ? ` · ${onShelf} on shelf now` : ''}`;
+  }
+
+  if (filtered.length === 0) {
+    let emptyTitle = 'Your Book Pile is empty!';
+    let emptyBody = `Browse Discover and tap “+ Book Pile” on any book ${getChildName()} (or you!) want to borrow next.`;
+    if (allPile.length > 0 && state.pileFilter === 'on_shelf_main') {
+      emptyTitle = 'No checked books marked “On Shelf Now” yet';
+      emptyBody = 'Tap “Check Shelf Status” at the top right to check live San Mateo Main Library shelves!';
+    } else if (allPile.length > 0 && state.pileFilter === 'parents') {
+      emptyTitle = 'No Grown-Up books in your pile yet';
+      emptyBody = 'Open “+ Search or Scan a Book” above and choose “For: Grown-Ups” to save a read for Mom or Dad!';
+    } else if (allPile.length > 0) {
+      emptyTitle = 'No books match this filter';
+      emptyBody = 'Try switching back to “All in Pile” or clearing your search box.';
+    }
+
+    container.innerHTML = `
+      <div class="empty-state">
+        <h3>${esc(emptyTitle)}</h3>
+        <p>${esc(emptyBody)}</p>
+        ${
+          allPile.length === 0
+            ? `<button type="button" class="btn btn-primary" data-nav="discover">Browse Discover →</button>`
+            : ''
+        }
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = filtered
+    .map((entry) => {
+      const isSelected = state.selectedPileIds.has(entry.id);
+      const avail = entry.smplAvailability;
+      const effectiveBibId = entry.bibId || avail?.bibId || '';
+      const isParent = isParentReader(entry.reader);
+
+      let availBadge = '';
+      if (avail) {
+        if (avail.status === 'on_shelf_main') {
+          availBadge = `<span class="tag tag-available">✓ On shelf now (${avail.availableCopies || 1})</span>`;
+        } else if (avail.status === 'available_system') {
+          availBadge = `<span class="tag tag-shelf">Ships free to Main</span>`;
+        } else if (avail.status === 'waitlist') {
+          availBadge = `<span class="tag tag-transit">Waitlist (${avail.holdsCount || 1} holds)</span>`;
+        }
+      }
+
+      const readerBadge = isParent ? `<span class="tag tag-reader">For Grown-Ups</span>` : '';
+
+      return `
+        <article class="log-card ${isSelected ? 'selected' : ''}">
+          <label class="select-box-label" aria-label="Select ${esc(entry.title)} to place hold">
+            <input type="checkbox" data-select-pile="${esc(entry.id)}" ${isSelected ? 'checked' : ''} />
+          </label>
+          ${clickableCoverMarkup({ ...entry, bibId: effectiveBibId }, 'book-cover-sm', entry.id)}
+          <div class="book-info">
+            <h3 class="book-title">
+              <button
+                type="button"
+                class="book-title-btn"
+                data-open-book="1"
+                data-bib-id="${esc(effectiveBibId)}"
+                data-book-title="${esc(entry.title)}"
+                data-book-author="${esc(entry.author || '')}"
+              >
+                ${esc(entry.title)}
+              </button>
+            </h3>
+            <p class="book-author">
+              ${
+                entry.author
+                  ? `<button type="button" class="book-author-btn" data-open-author="${esc(entry.author)}">${esc(entry.author)}</button>`
+                  : 'San Mateo Public Library'
+              }
+            </p>
+            <div class="book-badges">
+              ${readerBadge}
+              ${availBadge}
+              ${entry.theme ? `<span class="tag">${esc(entry.theme)}</span>` : ''}
+            </div>
+            ${entry.notes ? `<p class="log-note">${esc(entry.notes)}</p>` : ''}
+          </div>
+          <div class="log-card-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-pile-hold="${esc(entry.id)}">
+              Place Hold
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              data-open-book="1"
+              data-bib-id="${esc(effectiveBibId)}"
+              data-book-title="${esc(entry.title)}"
+              data-book-author="${esc(entry.author || '')}"
+            >
+              Details
+            </button>
+            <button
+              type="button"
+              class="btn btn-danger-ghost btn-sm"
+              data-pile-remove="${esc(entry.id)}"
+              title="Remove from Book Pile"
+              aria-label="Remove ${esc(entry.title)} from Book Pile"
+            >
+              ✕
+            </button>
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+
+  container.querySelectorAll('[data-select-pile]').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const id = cb.dataset.selectPile;
+      if (cb.checked) state.selectedPileIds.add(id);
+      else state.selectedPileIds.delete(id);
+      cb.closest('.log-card')?.classList.toggle('selected', cb.checked);
+      updateBatchBar();
+    });
+  });
+
+  container.querySelectorAll('[data-pile-hold]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const entry = allPile.find((b) => b.id === btn.dataset.pileHold);
+      if (!entry) return;
+      btn.disabled = true;
+      btn.textContent = 'Placing…';
+      try {
+        const res = await api('/api/holds/place', {
+          method: 'POST',
+          body: {
+            title: entry.title,
+            author: entry.author,
+            reader: entry.reader || '4-Year-Old',
+            format: entry.theme || 'Picture Book',
+            coverUrl: entry.coverUrl,
+            bibId: entry.bibId || entry.smplAvailability?.bibId || '',
+            catalogUrl: entry.catalogUrl,
+          },
+        });
+        state.selectedPileIds.delete(entry.id);
+        showToast(res.message || `Placed hold on “${entry.title}”! Moved to Hold Shelf.`);
+        await loadDashboard();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Place Hold';
+        showToast(err.message, err.fallbackUrl ? { url: err.fallbackUrl, label: 'Open library catalog' } : null);
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-pile-remove]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      optimisticDeleteBook(btn.dataset.pileRemove);
+    });
+  });
+}
+
 /* ==========================================================================
-   Interactive Book & Author Deep-Dive Explorer Sheet
+   TAB 3: HOLD SHELF (Ready Holds + Rate Rentals After Reading + In Line)
+   ========================================================================== */
+
+function renderHoldShelfView(d) {
+  const readyCount = d.holds.filter((h) => h.status === 'ready' && !h.grabbed).length;
+  const grabSubtitle = document.getElementById('grab-subtitle');
+  if (grabSubtitle) {
+    if (readyCount > 0) {
+      grabSubtitle.textContent = `${readyCount} ${readyCount === 1 ? 'book is' : 'books are'} ready for pickup on the 1st-floor Hold Shelf for ${d.settings.familyName}!`;
+    } else if (d.summary.transitCount > 0) {
+      grabSubtitle.textContent = `Nothing waiting on the shelf yet—${d.summary.transitCount} ${d.summary.transitCount === 1 ? 'book is' : 'books are'} in transit to San Mateo Main.`;
+    } else {
+      grabSubtitle.textContent = `No holds waiting right now. Place holds from Discover or your Book Pile!`;
+    }
+  }
+
+  const newestSync = d.cards
+    .map((c) => c.lastSyncedAt)
+    .filter(Boolean)
+    .sort()
+    .pop();
+  const lastSyncEl = document.getElementById('last-synced-text');
+  if (lastSyncEl) {
+    lastSyncEl.textContent = d.mode === 'demo' ? 'Preview Mode' : `Synced ${formatRelativeTime(newestSync)}`;
+  }
+
+  renderMainLibraryBanner(d.branch);
+  renderReadyHolds(d);
+  renderCheckedOutRentals(d);
+  renderWaitingHolds(d);
+}
+
+function renderMainLibraryBanner(branch) {
+  const el = document.getElementById('main-library-banner');
+  if (!el || !branch) return;
+  const dotClass = branch.live.isOpen ? (branch.live.closingSoon ? 'closing' : 'open') : 'closed';
+
+  el.innerHTML = `
+    <div class="main-branch-left">
+      <div class="main-branch-title-row">
+        <span class="main-branch-name">${esc(branch.name)}</span>
+        <span class="status-dot-label ${dotClass}">${esc(branch.live.statusLabel)} · ${esc(branch.live.detail)}</span>
+      </div>
+      <div class="main-branch-meta">${esc(branch.address)} · ${esc(branch.pickupTip)}</div>
+    </div>
+    <a class="btn btn-secondary btn-sm" href="${esc(safeUrl(branch.mapsUrl))}" target="_blank" rel="noopener noreferrer">
+      Directions ↗
+    </a>
+  `;
+}
+
+function renderReadyHolds(d) {
+  const container = document.getElementById('ready-holds-container');
+  const countLabel = document.getElementById('ready-count-label');
+  if (!container) return;
+
+  const readyHolds = d.holds.filter((h) => h.status === 'ready');
+  const remainingCount = readyHolds.filter((h) => !h.grabbed).length;
+  if (countLabel) {
+    countLabel.textContent =
+      readyHolds.length === 0 ? '0 ready' : `${remainingCount} to pick up · ${readyHolds.length} total`;
+  }
+
+  if (readyHolds.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <h3>No books ready on the Hold Shelf yet</h3>
+        <p>Pick books from your Book Pile or Discover and tap “Place Hold”—they’ll appear here when ready for pickup!</p>
+        <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" data-nav="pile">Open Book Pile</button>
+          <button type="button" class="btn btn-secondary" data-nav="discover">Browse Discover</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const allGrabbed = readyHolds.every((i) => i.grabbed);
+  const rowsHtml = readyHolds
+    .map((item) => {
+      const deadline = formatDateFriendly(item.pickupBy);
+      return `
+        <div class="pickup-row ${item.grabbed ? 'grabbed' : ''}" data-hold-id="${esc(item.id)}">
+          ${clickableCoverMarkup(item, 'book-cover-sm')}
+          <div class="book-info">
+            <h3 class="book-title">
+              <button type="button" class="book-title-btn" data-open-book="1" data-bib-id="${esc(item.bibId || '')}" data-book-title="${esc(item.title)}" data-book-author="${esc(item.author || '')}">
+                ${esc(item.title)}
+              </button>
+            </h3>
+            <p class="book-author">
+              ${
+                item.author
+                  ? `<button type="button" class="book-author-btn" data-open-author="${esc(item.author)}">${esc(item.author)}</button>`
+                  : 'San Mateo Main Library'
+              }
+            </p>
+            <div class="book-badges">
+              <span class="tag tag-shelf">Shelf: ${esc(item.shelfName)}</span>
+              <span class="tag">${esc(item.format || 'Picture Book')}</span>
+              ${
+                deadline
+                  ? `<span class="tag ${deadline.urgent ? 'tag-urgent' : 'tag-deadline'}">${esc(deadline.label)}</span>`
+                  : ''
+              }
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <button
+              type="button"
+              class="grab-btn ${item.grabbed ? 'grabbed' : ''}"
+              data-toggle-grab="${esc(item.id)}"
+              aria-pressed="${item.grabbed ? 'true' : 'false'}"
+            >
+              <span>${item.grabbed ? '✓ Picked Up' : 'Mark Picked Up'}</span>
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <article class="pickup-group">
+      ${
+        allGrabbed
+          ? `<div class="all-grabbed-banner">All ${readyHolds.length} ${readyHolds.length === 1 ? 'book' : 'books'} picked up! When you finish reading at home, rate them in Step 2 below to unlock Milestones badges!</div>`
+          : ''
+      }
+      <div class="pickup-list">${rowsHtml}</div>
+    </article>
+  `;
+
+  container.querySelectorAll('[data-toggle-grab]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const hold = d.holds.find((h) => h.id === btn.dataset.toggleGrab);
+      if (!hold) return;
+      try {
+        await api(`/api/holds/${encodeURIComponent(hold.id)}/grab`, { method: 'PATCH', body: {} });
+        await loadDashboard();
+        if (!hold.grabbed) {
+          showToast(`Picked up “${hold.title}”! Rate it below after reading to earn Milestones.`);
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+}
+
+function renderCheckedOutRentals(d) {
+  const container = document.getElementById('checked-out-container');
+  const countLabel = document.getElementById('checked-out-count-label');
+  if (!container) return;
+
+  // Books currently checked out / picked up waiting for post-rental rating!
+  const rentals = (d.bookLog || []).filter((b) => b.status === 'checked_out');
+  if (countLabel) {
+    countLabel.textContent = `${rentals.length} reading now`;
+  }
+
+  if (rentals.length === 0) {
+    container.innerHTML = `
+      <div class="card-surface" style="padding:14px 16px;">
+        <p class="meta-caption" style="margin:0;">
+          When you tap <strong>Mark Picked Up</strong> on a hold above, it moves here so you can log whether
+          <strong>${esc(getChildName())}</strong> <strong>Loved ❤️</strong>, <strong>Liked 👍</strong>,
+          <strong>Disliked 👎</strong>, or <strong>Didn’t Read ⏭️</strong> it!
+        </p>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = rentals
+    .map(
+      (entry) => `
+      <article class="rental-card">
+        ${clickableCoverMarkup(entry, 'book-cover-sm', entry.id)}
+        <div class="book-info">
+          <h3 class="book-title">
+            <button
+              type="button"
+              class="book-title-btn"
+              data-open-book="1"
+              data-bib-id="${esc(entry.bibId || '')}"
+              data-book-title="${esc(entry.title)}"
+              data-book-author="${esc(entry.author || '')}"
+            >
+              ${esc(entry.title)}
+            </button>
+          </h3>
+          <p class="book-author">${esc(entry.author || 'San Mateo Main Library')}</p>
+          <div class="rental-rate-bar" role="group" aria-label="Rate ${esc(entry.title)} after reading">
+            <button type="button" class="rental-rate-btn loved" data-rate-rental="${esc(entry.id)}" data-rate-val="loved">
+              ❤️ Loved
+            </button>
+            <button type="button" class="rental-rate-btn" data-rate-rental="${esc(entry.id)}" data-rate-val="liked">
+              👍 Liked
+            </button>
+            <button type="button" class="rental-rate-btn" data-rate-rental="${esc(entry.id)}" data-rate-val="skip">
+              👎 Disliked
+            </button>
+            <button type="button" class="rental-rate-btn" data-rate-rental="${esc(entry.id)}" data-rate-val="didnt_read">
+              ⏭️ Didn’t Read
+            </button>
+          </div>
+        </div>
+      </article>
+    `
+    )
+    .join('');
+
+  container.querySelectorAll('[data-rate-rental]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      optimisticSetBookStatus(btn.dataset.rateRental, btn.dataset.rateVal);
+    });
+  });
+}
+
+function renderWaitingHolds(d) {
+  const container = document.getElementById('waiting-holds-container');
+  const countLabel = document.getElementById('waiting-count-label');
+  if (!container) return;
+
+  const waiting = d.holds.filter((h) => h.status !== 'ready');
+  if (countLabel) {
+    countLabel.textContent = `${waiting.length} ${waiting.length === 1 ? 'book' : 'books'}`;
+  }
+
+  if (waiting.length === 0) {
+    container.innerHTML = `<p class="meta-caption">No books currently in transit or waiting in line.</p>`;
+    return;
+  }
+
+  container.innerHTML = waiting
+    .map((item) => {
+      const statusBadge =
+        item.status === 'in_transit'
+          ? `<span class="tag tag-transit">In transit to Main Library</span>`
+          : item.status === 'paused'
+            ? `<span class="tag">Paused</span>`
+            : `<span class="tag">${
+                item.queuePosition
+                  ? `#${item.queuePosition}${item.totalHolds ? ` of ${item.totalHolds}` : ''} in line`
+                  : 'Waiting in queue'
+              }</span>`;
+
+      return `
+        <article class="waiting-card">
+          ${clickableCoverMarkup(item, 'book-cover-sm')}
+          <div class="waiting-card-body">
+            <h3 class="book-title">
+              <button type="button" class="book-title-btn" data-open-book="1" data-bib-id="${esc(item.bibId || '')}" data-book-title="${esc(item.title)}" data-book-author="${esc(item.author || '')}">
+                ${esc(item.title)}
+              </button>
+            </h3>
+            <p class="book-author">
+              ${
+                item.author
+                  ? `<button type="button" class="book-author-btn" data-open-author="${esc(item.author)}">${esc(item.author)}</button>`
+                  : 'San Mateo Main Library'
+              }
+            </p>
+            <div class="book-badges">
+              ${statusBadge}
+              <span class="tag">${esc(item.format || 'Picture Book')}</span>
+            </div>
+            <div class="waiting-card-actions">
+              <a class="btn btn-ghost btn-sm" href="${esc(safeUrl(item.catalogUrl))}" target="_blank" rel="noopener noreferrer">
+                Library Page ↗
+              </a>
+              ${
+                item.isDemo
+                  ? `<button type="button" class="btn btn-ghost btn-sm" data-mark-ready="${esc(item.id)}">Simulate Ready</button>`
+                  : ''
+              }
+              <button type="button" class="btn btn-danger-ghost btn-sm" data-cancel-hold="${esc(item.id)}">
+                Cancel Hold
+              </button>
+            </div>
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+
+  container.querySelectorAll('[data-cancel-hold]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = 'Cancelling…';
+      try {
+        await api(`/api/holds/${encodeURIComponent(btn.dataset.cancelHold)}`, { method: 'DELETE' });
+        showToast('Hold cancelled.');
+        await loadDashboard();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Cancel Hold';
+        showToast(err.message);
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-mark-ready]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await api(`/api/holds/${encodeURIComponent(btn.dataset.markReady)}`, {
+          method: 'PATCH',
+          body: { status: 'ready' },
+        });
+        showToast('Moved to Ready for Pickup!');
+        await loadDashboard();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+}
+
+/* ==========================================================================
+   TAB 4: MILESTONES (Kids Badges + Parent Stats + Finished Books History)
+   ========================================================================== */
+
+function computeKidsMilestones(logEntries) {
+  const finishedSet = new Set(['loved', 'liked', 'skip', 'read']);
+  const kidFinished = logEntries.filter((b) => finishedSet.has(b.status) && !isParentReader(b.reader));
+  const kidLoved = kidFinished.filter((b) => b.status === 'loved');
+
+  const nowMonth = new Date().toISOString().slice(0, 7);
+  const thisMonthCount = kidFinished.filter((b) => String(b.date || '').startsWith(nowMonth)).length;
+
+  const countTheme = (regex) =>
+    kidFinished.filter((b) => regex.test(`${b.theme || ''} ${b.title || ''} ${b.notes || ''}`)).length;
+
+  const funnyCount = countTheme(/funny|silly|humor|laugh|taco|warrior|pigeon/i);
+  const dinoAnimalCount = countTheme(/animal|dino|dragon|monkey|dog|cat|bear|owl/i);
+  const vehicleCount = countTheme(/truck|train|construction|go|car|bus|bicycle|plane/i);
+  const totalFinished = kidFinished.length;
+
+  const badges = [
+    {
+      id: 'b_1',
+      emoji: '🐛',
+      name: 'First Werm',
+      desc: 'Finish your very 1st library book!',
+      current: totalFinished,
+      target: 1,
+    },
+    {
+      id: 'b_5',
+      emoji: '🖐️',
+      name: 'High-Five Reader',
+      desc: 'Finish 5 books together!',
+      current: totalFinished,
+      target: 5,
+    },
+    {
+      id: 'b_10',
+      emoji: '⭐',
+      name: 'Storytime Star',
+      desc: 'Finish 10 library books!',
+      current: totalFinished,
+      target: 10,
+    },
+    {
+      id: 'b_25',
+      emoji: '🧭',
+      name: 'Library Explorer',
+      desc: 'Finish 25 books on your journey!',
+      current: totalFinished,
+      target: 25,
+    },
+    {
+      id: 'b_50',
+      emoji: '🏆',
+      name: 'Golden Bookwerm',
+      desc: 'Finish 50 awesome books!',
+      current: totalFinished,
+      target: 50,
+    },
+    {
+      id: 'b_100',
+      emoji: '👑',
+      name: '100-Book Club',
+      desc: 'Legendary 100 finished books!',
+      current: totalFinished,
+      target: 100,
+    },
+    {
+      id: 'b_heart',
+      emoji: '❤️',
+      name: 'Heart Collector',
+      desc: 'Find 5 all-time Loved ❤️ favorites!',
+      current: kidLoved.length,
+      target: 5,
+    },
+    {
+      id: 'b_funny',
+      emoji: '😄',
+      name: 'Giggle Box',
+      desc: 'Finish 3 Funny & Silly stories!',
+      current: funnyCount,
+      target: 3,
+    },
+    {
+      id: 'b_critter',
+      emoji: '🦕',
+      name: 'Dino & Critter Pal',
+      desc: 'Finish 3 Animal or Dino adventures!',
+      current: dinoAnimalCount,
+      target: 3,
+    },
+    {
+      id: 'b_trucks',
+      emoji: '🚜',
+      name: 'Big Rig Reader',
+      desc: 'Finish 3 Truck, Train, or Vehicle books!',
+      current: vehicleCount,
+      target: 3,
+    },
+  ].map((b) => ({
+    ...b,
+    earned: b.current >= b.target,
+  }));
+
+  const countLadder = [
+    { target: 1, label: '🐛 First Werm' },
+    { target: 5, label: '🖐️ High-Five Reader' },
+    { target: 10, label: '⭐ Storytime Star' },
+    { target: 25, label: '🧭 Library Explorer' },
+    { target: 50, label: '🏆 Golden Bookwerm' },
+    { target: 100, label: '👑 100-Book Club' },
+  ];
+  const nextRung = countLadder.find((r) => totalFinished < r.target) || countLadder[countLadder.length - 1];
+  const prevTarget =
+    countLadder.slice(0, countLadder.indexOf(nextRung)).pop()?.target || 0;
+  const pct =
+    totalFinished >= 100
+      ? 100
+      : Math.max(6, Math.min(100, Math.round(((totalFinished - prevTarget) / (nextRung.target - prevTarget)) * 100)));
+
+  return {
+    totalFinished,
+    lovedCount: kidLoved.length,
+    thisMonthCount,
+    earnedCount: badges.filter((b) => b.earned).length,
+    totalBadges: badges.length,
+    badges,
+    nextRung,
+    booksRemainingToNext: Math.max(0, nextRung.target - totalFinished),
+    progressPct: pct,
+  };
+}
+
+function renderMilestoneAcResults() {
+  const container = document.getElementById('milestone-search-results');
+  const q = document.getElementById('milestone-search-input')?.value.trim() || '';
+  if (!container) return;
+
+  if (q.length < 2) {
+    container.innerHTML = `<p class="meta-caption">Search above to log any finished book toward your Milestones!</p>`;
+    return;
+  }
+
+  if (state.milestoneAcResults.length === 0) {
+    container.innerHTML = `<p class="meta-caption">No matches found for “${esc(q)}”.</p>`;
+    return;
+  }
+
+  container.innerHTML = state.milestoneAcResults
+    .map(
+      (book, idx) => `
+      <div class="autocomplete-item">
+        ${clickableCoverMarkup(book, 'book-cover-xs')}
+        <div class="book-info">
+          <div class="book-title" style="font-size:0.9rem;">${esc(book.title)}</div>
+          <div class="meta-caption">${esc(book.author || '')}</div>
+        </div>
+        <div>
+          <button type="button" class="btn btn-primary btn-sm" data-pick-milestone-ac="${idx}">Log Book</button>
+        </div>
+      </div>
+    `
+    )
+    .join('');
+
+  container.querySelectorAll('[data-pick-milestone-ac]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const book = state.milestoneAcResults[Number(btn.dataset.pickMilestoneAc)];
+      if (!book) return;
+      const reader = document.getElementById('milestone-picker-reader')?.value || '4-Year-Old';
+      const status = document.getElementById('milestone-picker-status')?.value || 'loved';
+      optimisticAddBook({
+        title: book.title,
+        author: book.author,
+        reader,
+        status,
+        source: 'Logged in Milestones',
+        theme: isParentReader(reader)
+          ? 'Grown-Up Read'
+          : book.format === 'Graphic Novel'
+            ? 'Early Graphic Novels'
+            : 'Picture Book',
+        coverUrl: book.coverUrl,
+        catalogUrl: book.catalogUrl,
+        bibId: book.bibId,
+      });
+      showToast(`Logged “${book.title}” to Milestones! 🎉`);
+      const input = document.getElementById('milestone-search-input');
+      if (input) input.value = '';
+      state.milestoneAcResults = [];
+      renderMilestoneAcResults();
+    });
+  });
+}
+
+async function runMilestoneAutocomplete(query) {
+  const clean = String(query || '').trim();
+  const container = document.getElementById('milestone-search-results');
+  if (clean.length < 2) {
+    state.milestoneAcResults = [];
+    renderMilestoneAcResults();
+    return;
+  }
+  const reader = document.getElementById('milestone-picker-reader')?.value || '4-Year-Old';
+  const seq = ++state.milestoneAcSeq;
+  if (container) container.innerHTML = `<p class="meta-caption">Searching “${esc(clean)}”…</p>`;
+  try {
+    const data = await api(
+      `/api/catalog/autocomplete?q=${encodeURIComponent(clean)}&reader=${encodeURIComponent(reader)}`
+    );
+    if (seq !== state.milestoneAcSeq) return;
+    state.milestoneAcResults = data.results || [];
+    renderMilestoneAcResults();
+  } catch (err) {
+    if (seq !== state.milestoneAcSeq) return;
+    if (container) container.innerHTML = `<p class="form-error">${esc(err.message)}</p>`;
+  }
+}
+
+function renderMilestonesView(d) {
+  const heroEl = document.getElementById('milestones-hero-card');
+  const badgesGrid = document.getElementById('milestones-badges-grid');
+  const unlockedLabel = document.getElementById('badges-unlocked-label');
+  const booksList = document.getElementById('milestones-books-list');
+  const historyCount = document.getElementById('milestones-history-count');
+  if (!heroEl || !badgesGrid || !booksList || !d) return;
+
+  const childName = getChildName();
+  const log = d.bookLog || [];
+  const stats = computeKidsMilestones(log);
+
+  const goalText =
+    stats.booksRemainingToNext === 0
+      ? `🎉 Amazing! ${childName} unlocked the 100-Book Club!`
+      : `${stats.booksRemainingToNext} more ${stats.booksRemainingToNext === 1 ? 'book' : 'books'} to unlock ${stats.nextRung.label}!`;
+
+  heroEl.innerHTML = `
+    <div class="milestones-hero-top">
+      <div class="milestones-kid-headline">
+        <div class="milestones-mascot-bubble" aria-hidden="true">🐛</div>
+        <div>
+          <h2 class="milestones-kid-title">${esc(childName)}’s Reading Adventure</h2>
+          <p class="milestones-next-goal">${esc(goalText)}</p>
+        </div>
+      </div>
+      <span class="tag tag-available">${stats.totalFinished} / ${stats.nextRung.target} books</span>
+    </div>
+    <div class="milestone-progress-track" role="progressbar" aria-valuenow="${stats.progressPct}" aria-valuemin="0" aria-valuemax="100">
+      <div class="milestone-progress-fill" style="width:${stats.progressPct}%"></div>
+    </div>
+    <div class="milestone-stats-grid">
+      <div class="milestone-stat-card">
+        <span class="milestone-stat-num">${stats.totalFinished}</span>
+        <span class="milestone-stat-label">Books Finished</span>
+      </div>
+      <div class="milestone-stat-card">
+        <span class="milestone-stat-num">${stats.lovedCount}</span>
+        <span class="milestone-stat-label">Loved Favorites ❤️</span>
+      </div>
+      <div class="milestone-stat-card">
+        <span class="milestone-stat-num">${stats.earnedCount} / ${stats.totalBadges}</span>
+        <span class="milestone-stat-label">Badges Earned 🏅</span>
+      </div>
+      <div class="milestone-stat-card">
+        <span class="milestone-stat-num">${stats.thisMonthCount}</span>
+        <span class="milestone-stat-label">Finished This Month</span>
+      </div>
+    </div>
+  `;
+
+  if (unlockedLabel) {
+    unlockedLabel.textContent = `${stats.earnedCount} of ${stats.totalBadges} unlocked`;
+  }
+
+  badgesGrid.innerHTML = stats.badges
+    .map(
+      (b) => `
+      <div class="badge-card ${b.earned ? 'earned' : 'locked'}">
+        <div class="badge-emoji" aria-hidden="true">${b.emoji}</div>
+        <div class="badge-name">${esc(b.name)}</div>
+        <div class="badge-desc">${esc(b.desc)}</div>
+        <span class="badge-pill">
+          ${b.earned ? 'Unlocked ✓' : `${Math.min(b.current, b.target)} / ${b.target}`}
+        </span>
+      </div>
+    `
+    )
+    .join('');
+
+  // History list: finished + didnt_read books
+  const milestoneStatuses = new Set(['loved', 'liked', 'skip', 'didnt_read', 'read']);
+  const allHistory = log.filter((b) => milestoneStatuses.has(b.status));
+  const filteredHistory = allHistory.filter((entry) => {
+    if (state.milestoneFilter === 'parents') return isParentReader(entry.reader);
+    if (state.milestoneFilter === 'finished') {
+      return entry.status !== 'didnt_read' && !isParentReader(entry.reader);
+    }
+    if (state.milestoneFilter === 'loved') return entry.status === 'loved';
+    if (state.milestoneFilter === 'liked') return entry.status === 'liked' || entry.status === 'read';
+    if (state.milestoneFilter === 'skip') return entry.status === 'skip';
+    if (state.milestoneFilter === 'didnt_read') return entry.status === 'didnt_read';
+    return true;
+  });
+
+  if (historyCount) {
+    historyCount.textContent = `${filteredHistory.length} ${filteredHistory.length === 1 ? 'book' : 'books'}`;
+  }
+
+  if (filteredHistory.length === 0) {
+    booksList.innerHTML = `
+      <div class="empty-state">
+        <h3>No books in this filter yet</h3>
+        <p>Rate books on your Hold Shelf after reading (or use “+ Log a Book We Already Read” above) to build your Milestones!</p>
+      </div>
+    `;
+    return;
+  }
+
+  booksList.innerHTML = filteredHistory
+    .map((entry) => {
+      const badge = formatStatusBadge(entry.status);
+      const isParent = isParentReader(entry.reader);
+      return `
+        <article class="log-card no-checkbox">
+          ${clickableCoverMarkup(entry, 'book-cover-sm', entry.id)}
+          <div class="book-info">
+            <h3 class="book-title">
+              <button
+                type="button"
+                class="book-title-btn"
+                data-open-book="1"
+                data-bib-id="${esc(entry.bibId || '')}"
+                data-book-title="${esc(entry.title)}"
+                data-book-author="${esc(entry.author || '')}"
+              >
+                ${esc(entry.title)}
+              </button>
+            </h3>
+            <p class="book-author">
+              ${
+                entry.author
+                  ? `<button type="button" class="book-author-btn" data-open-author="${esc(entry.author)}">${esc(entry.author)}</button>`
+                  : 'Author not listed'
+              }
+            </p>
+            <div class="book-badges">
+              <span class="tag ${badge.cls}">${esc(badge.text)}</span>
+              ${isParent ? `<span class="tag tag-reader">Grown-Ups</span>` : ''}
+              ${entry.theme ? `<span class="tag">${esc(entry.theme)}</span>` : ''}
+            </div>
+            ${entry.notes ? `<p class="log-note">${esc(entry.notes)}</p>` : ''}
+          </div>
+          <div class="log-card-actions">
+            <select
+              class="pile-sort-select"
+              data-change-milestone-status="${esc(entry.id)}"
+              aria-label="Change rating for ${esc(entry.title)}"
+            >
+              <option value="loved" ${entry.status === 'loved' ? 'selected' : ''}>❤️ Loved</option>
+              <option value="liked" ${entry.status === 'liked' || entry.status === 'read' ? 'selected' : ''}>👍 Liked</option>
+              <option value="skip" ${entry.status === 'skip' ? 'selected' : ''}>👎 Disliked</option>
+              <option value="didnt_read" ${entry.status === 'didnt_read' ? 'selected' : ''}>⏭️ Didn’t Read</option>
+              <option value="to_borrow">↩ Move to Book Pile</option>
+            </select>
+            <button
+              type="button"
+              class="btn btn-danger-ghost btn-sm"
+              data-milestone-remove="${esc(entry.id)}"
+              title="Delete entry"
+            >
+              ✕
+            </button>
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+
+  booksList.querySelectorAll('[data-change-milestone-status]').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      optimisticSetBookStatus(sel.dataset.changeMilestoneStatus, sel.value);
+    });
+  });
+
+  booksList.querySelectorAll('[data-milestone-remove]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      optimisticDeleteBook(btn.dataset.milestoneRemove);
+    });
+  });
+}
+
+/* ==========================================================================
+   Book, Series & Author Deep-Dive Sheet
    ========================================================================== */
 
 function closeBookExplorer() {
@@ -1570,9 +2090,9 @@ async function openBookExplorer({ bibId = '', title = '', author = '', initialTa
   document.body.style.overflow = 'hidden';
   backBtn?.classList.toggle('hidden', state.detailHistory.length === 0);
   if (topLabel) {
-    topLabel.textContent = !title && author ? `Books by ${author}` : 'Book, Series & Author Explorer';
+    topLabel.textContent = !title && author ? `Books by ${author}` : 'Book Details & Series';
   }
-  body.innerHTML = `<p class="meta-caption" style="padding:20px 4px;">Loading series, author works &amp; librarian read-alikes from San Mateo Main Library…</p>`;
+  body.innerHTML = `<p class="meta-caption" style="padding:20px 4px;">Loading book details, series &amp; similar stories…</p>`;
 
   try {
     const params = new URLSearchParams();
@@ -1619,19 +2139,21 @@ function renderBookExplorerBody() {
   else if (state.activeDetailTab === 'author') activeList = data.authorBooks || [];
 
   const availBadge = book.onShelfAtMain
-    ? `<span class="tag tag-available">✓ On shelf at Main${book.availableCopies ? ` (${book.availableCopies} avail)` : ''}</span>`
+    ? `<span class="tag tag-available">✓ On shelf at Main${book.availableCopies ? ` (${book.availableCopies})` : ''}</span>`
     : book.status === 'AVAILABLE'
-      ? `<span class="tag tag-shelf">Ships free to Main (${book.availableCopies || 1} avail)</span>`
+      ? `<span class="tag tag-shelf">Ships free to Main</span>`
       : book.status === 'CHECKED_OUT'
         ? `<span class="tag tag-transit">Waitlist (${book.holdsCount || 0} holds)</span>`
         : '';
 
   const ratingBadge =
     book.rating && book.rating > 0
-      ? `<span class="tag tag-rating">★ ${book.rating.toFixed(1)} (${book.ratingCount || 0} library reader ratings)</span>`
+      ? `<span class="tag tag-rating">★ ${book.rating.toFixed(1)} (${book.ratingCount || 0} ratings)</span>`
       : '';
 
   const callBadge = book.callNumber ? `<span class="tag">Shelf Call #: ${esc(book.callNumber)}</span>` : '';
+
+  const inPile = existing?.status === 'to_borrow';
 
   const heroHtml =
     data.mode === 'author'
@@ -1639,7 +2161,7 @@ function renderBookExplorerBody() {
         <div class="card-surface" style="padding:14px 16px;">
           <h2 id="detail-modal-title" class="detail-title">Books by ${esc(book.author)}</h2>
           <p class="meta-caption" style="margin-top:4px;">
-            Physical children’s books carried by San Mateo Public Library — tap any book to inspect or reserve at Main.
+            Physical children’s books at San Mateo Public Library — tap any book to add to your Book Pile or place a hold.
           </p>
         </div>
       `
@@ -1664,20 +2186,26 @@ function renderBookExplorerBody() {
             </div>
             ${book.description ? `<p class="detail-desc">${esc(book.description)}</p>` : ''}
             <div class="detail-actions">
-              <button type="button" class="btn btn-primary btn-sm" id="btn-detail-reserve">
-                Reserve at Main
+              <button type="button" class="btn btn-primary btn-sm" id="btn-detail-addpile" ${inPile ? 'disabled' : ''}>
+                ${inPile ? '✓ In Book Pile' : '+ Book Pile'}
               </button>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-detail-addlog" ${existing ? 'disabled' : ''}>
-                ${existing ? `✓ In Log (${formatLogStatusBadge(existing.status).text})` : '+ Add to Book Log'}
-              </button>
-              <button type="button" class="btn btn-ghost btn-sm" id="btn-detail-love">
-                ❤️ Loved
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-detail-reserve">
+                Place Hold
               </button>
               ${
                 existing
-                  ? `<button type="button" class="btn btn-danger-ghost btn-sm" id="btn-detail-remove">Remove from Log</button>`
+                  ? `<button type="button" class="btn btn-danger-ghost btn-sm" id="btn-detail-remove">Remove</button>`
                   : ''
               }
+            </div>
+            <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border-warm);">
+              <span class="meta-caption" style="display:block; margin-bottom:6px;">Already read this book? Log for Milestones:</span>
+              <div class="rental-rate-bar" style="margin-top:0;">
+                <button type="button" class="rental-rate-btn loved ${existing?.status === 'loved' ? 'active' : ''}" data-detail-rate="loved">❤️ Loved</button>
+                <button type="button" class="rental-rate-btn ${existing?.status === 'liked' ? 'active' : ''}" data-detail-rate="liked">👍 Liked</button>
+                <button type="button" class="rental-rate-btn ${existing?.status === 'skip' ? 'active' : ''}" data-detail-rate="skip">👎 Disliked</button>
+                <button type="button" class="rental-rate-btn ${existing?.status === 'didnt_read' ? 'active' : ''}" data-detail-rate="didnt_read">⏭️ Didn’t Read</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1695,21 +2223,21 @@ function renderBookExplorerBody() {
             More by ${esc(book.author ? book.author.split(' ')[0] : 'Author')} (${authorCount})
           </button>
           <button type="button" class="aisle-chip ${state.activeDetailTab === 'similar' ? 'active' : ''}" data-detail-tab="similar">
-            Librarian Read-Alikes (${similarCount})
+            Similar Books (${similarCount})
           </button>
         </div>
       `;
 
   const shelfHtml =
     activeList.length === 0
-      ? `<p class="meta-caption" style="padding:12px 4px;">No additional titles found in this tab—try one of the other tabs above!</p>`
+      ? `<p class="meta-caption" style="padding:12px 4px;">No additional titles in this tab—check one of the other tabs above!</p>`
       : `
         <div class="detail-shelf-grid">
           ${activeList
             .map((item, idx) => {
               const inLog = findLoggedEntryByTitle(item.title);
               const miniAvail = item.onShelfAtMain
-                ? `<span class="tag tag-available">✓ Main</span>`
+                ? `<span class="tag tag-available">✓ On shelf</span>`
                 : item.status === 'AVAILABLE'
                   ? `<span class="tag tag-shelf">Available</span>`
                   : `<span class="tag">Waitlist</span>`;
@@ -1741,7 +2269,7 @@ function renderBookExplorerBody() {
                       data-detail-mini-add="${idx}"
                       ${inLog ? 'disabled' : ''}
                     >
-                      ${inLog ? '✓' : '+ Log'}
+                      ${inLog ? '✓' : '+ Pile'}
                     </button>
                   </div>
                 </div>
@@ -1765,10 +2293,29 @@ function renderBookExplorerBody() {
     renderBookExplorerBody();
   });
 
+  document.getElementById('btn-detail-addpile')?.addEventListener('click', () => {
+    showToast(`Added “${book.title}” to your Book Pile!`);
+    optimisticAddBook({
+      title: book.title,
+      author: book.author,
+      status: 'to_borrow',
+      source: 'From Discover',
+      theme: book.format === 'Graphic Novel' ? 'Early Graphic Novels' : 'Picture Book',
+      coverUrl: book.coverUrl,
+      catalogUrl: book.catalogUrl,
+      bibId: book.bibId,
+      onShelfAtMain: book.onShelfAtMain,
+      availableCopies: book.availableCopies,
+      holdsCount: book.holdsCount,
+      rating: book.rating,
+    });
+    renderBookExplorerBody();
+  });
+
   document.getElementById('btn-detail-reserve')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
-    btn.textContent = 'Reserving…';
+    btn.textContent = 'Placing Hold…';
     try {
       const cardId = document.getElementById('reserve-card-select')?.value || '';
       const res = await api('/api/holds/place', {
@@ -1783,53 +2330,37 @@ function renderBookExplorerBody() {
           cardId,
         },
       });
-      btn.textContent = '✓ Reserved at Main';
-      showToast(res.message || `Reserved “${book.title}” at San Mateo Main!`);
+      btn.textContent = '✓ On Hold';
+      showToast(res.message || `Placed hold on “${book.title}”!`);
       await loadDashboard();
     } catch (err) {
       btn.disabled = false;
-      btn.textContent = 'Reserve at Main';
-      showToast(err.message, err.fallbackUrl ? { url: err.fallbackUrl, label: 'Place hold on SMPL' } : null);
+      btn.textContent = 'Place Hold';
+      showToast(err.message, err.fallbackUrl ? { url: err.fallbackUrl, label: 'Open library catalog' } : null);
     }
   });
 
-  document.getElementById('btn-detail-addlog')?.addEventListener('click', () => {
-    showToast(`Added “${book.title}” to Book Log!`);
-    optimisticAddBookToLog({
-      title: book.title,
-      author: book.author,
-      status: 'to_borrow',
-      source: 'Explorer Pick',
-      theme: book.format === 'Graphic Novel' ? 'Early Graphic Novels' : 'Picture Book',
-      coverUrl: book.coverUrl,
-      catalogUrl: book.catalogUrl,
-      bibId: book.bibId,
-      onShelfAtMain: book.onShelfAtMain,
-      availableCopies: book.availableCopies,
-      holdsCount: book.holdsCount,
-      rating: book.rating,
+  body.querySelectorAll('[data-detail-rate]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.detailRate;
+      optimisticAddBook({
+        title: book.title,
+        author: book.author,
+        status: val,
+        source: 'Logged in Milestones',
+        theme: book.format === 'Graphic Novel' ? 'Early Graphic Novels' : 'Picture Book',
+        coverUrl: book.coverUrl,
+        catalogUrl: book.catalogUrl,
+        bibId: book.bibId,
+      });
+      showToast(`Saved “${book.title}” to Milestones! 🎉`);
+      renderBookExplorerBody();
     });
-    renderBookExplorerBody();
-  });
-
-  document.getElementById('btn-detail-love')?.addEventListener('click', () => {
-    showToast(`Marked “${book.title}” as Loved ❤️!`);
-    optimisticAddBookToLog({
-      title: book.title,
-      author: book.author,
-      status: 'loved',
-      source: 'Your Favorite',
-      theme: book.format === 'Graphic Novel' ? 'Early Graphic Novels' : 'Picture Book',
-      coverUrl: book.coverUrl,
-      catalogUrl: book.catalogUrl,
-      bibId: book.bibId,
-    });
-    renderBookExplorerBody();
   });
 
   document.getElementById('btn-detail-remove')?.addEventListener('click', () => {
     if (existing) {
-      optimisticDeleteLog(existing.id);
+      optimisticDeleteBook(existing.id);
       closeBookExplorer();
     }
   });
@@ -1840,12 +2371,12 @@ function renderBookExplorerBody() {
       if (!item) return;
       btn.textContent = '✓';
       btn.disabled = true;
-      showToast(`Added “${item.title}” to Book Log!`);
-      optimisticAddBookToLog({
+      showToast(`Added “${item.title}” to your Book Pile!`);
+      optimisticAddBook({
         title: item.title,
         author: item.author,
         status: 'to_borrow',
-        source: 'Series / Explorer',
+        source: 'From Discover',
         theme: item.format === 'Graphic Novel' ? 'Early Graphic Novels' : 'Picture Book',
         coverUrl: item.coverUrl,
         catalogUrl: item.catalogUrl,
@@ -1860,15 +2391,15 @@ function renderBookExplorerBody() {
 }
 
 /* ==========================================================================
-   Rendering: Settings & Vault
+   TAB 5: CARD & SETTINGS
    ========================================================================== */
 
 function renderSettings(d) {
   const passcodeLine = document.getElementById('passcode-status-line');
   if (passcodeLine) {
     passcodeLine.innerHTML = d.passcodeEnabled
-      ? `<strong>Family Passcode Gate:</strong> Active — only family members with your passcode can open this app.`
-      : `<strong>Family Passcode Gate:</strong> Set <code>APP_PASSCODE</code> on your cloud host before sharing the URL.`;
+      ? `<strong>Family Passcode Gate:</strong> Active — protected by your family passcode.`
+      : `<strong>Family Passcode Gate:</strong> Set <code>APP_PASSCODE</code> on Vercel before sharing your link.`;
   }
 
   const sheetUrlInput = document.getElementById('sheet-url-input');
@@ -1889,13 +2420,11 @@ function renderSettings(d) {
   const famName = document.getElementById('pref-family-name');
   const childNameInput = document.getElementById('pref-child-name');
   const prefSync = document.getElementById('pref-sync-mins');
-  const prefScout = document.getElementById('pref-auto-scout');
   if (famName && document.activeElement !== famName) famName.value = d.settings.familyName || 'Our Family';
   if (childNameInput && document.activeElement !== childNameInput) {
     childNameInput.value = d.settings.childName || 'Liam';
   }
   if (prefSync) prefSync.value = String(d.settings.autoSyncMinutes ?? 30);
-  if (prefScout) prefScout.checked = d.settings.autoScoutMonthly !== false;
 
   const cardsList = document.getElementById('cards-list');
   if (cardsList) {
@@ -1908,7 +2437,7 @@ function renderSettings(d) {
             <div>
               <strong>${esc(c.label)}</strong>
               <div class="meta-caption">
-                ${esc(c.maskedCardNumber)} · Shelf: <strong>${esc(c.shelfName)}</strong>
+                ${esc(c.maskedCardNumber)} · Hold Shelf Name: <strong>${esc(c.shelfName)}</strong>
                 ${c.lastSyncedAt ? ` · Synced ${esc(formatRelativeTime(c.lastSyncedAt))}` : ''}
               </div>
               ${c.lastSyncError ? `<div class="form-error">${esc(c.lastSyncError)}</div>` : ''}
@@ -1918,7 +2447,7 @@ function renderSettings(d) {
             ${
               !c.isDemo
                 ? `<button type="button" class="btn btn-secondary btn-sm" data-sync-card="${esc(c.id)}">Sync</button>`
-                : `<span class="tag">Sample Card</span>`
+                : `<span class="tag">Preview Card</span>`
             }
             ${
               !c.fromEnv && !c.isDemo
@@ -1936,9 +2465,9 @@ function renderSettings(d) {
     });
     cardsList.querySelectorAll('[data-delete-card]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (!confirm('Remove this library card from your private server vault?')) return;
+        if (!confirm('Remove this library card?')) return;
         await api(`/api/cards/${encodeURIComponent(btn.dataset.deleteCard)}`, { method: 'DELETE' });
-        showToast('Card removed from vault.');
+        showToast('Card removed.');
         await loadDashboard();
       });
     });
@@ -1953,13 +2482,13 @@ function renderSettings(d) {
       <p><strong>Address:</strong> ${esc(b.address)}</p>
       <p><strong>Phone:</strong> ${esc(b.phone)}</p>
       <p><strong>Hours:</strong> ${esc(b.hoursSummary)}</p>
-      <p><strong>Parking &amp; Pickup:</strong> ${esc(b.pickupTip)}</p>
+      <p><strong>Hold Shelf Tip:</strong> ${esc(b.pickupTip)}</p>
     `;
   }
 }
 
 /* ==========================================================================
-   Actions & Event Wiring
+   Server Sync Actions & Event Wiring
    ========================================================================== */
 
 async function loadDashboard() {
@@ -1978,7 +2507,7 @@ async function triggerSync(cardId = null) {
     const res = await api('/api/holds/sync', { method: 'POST', body: cardId ? { cardId } : {} });
     await loadDashboard();
     if (state.dashboard?.mode === 'demo') {
-      showToast('Preview Mode active — connect your SMPL card in Card & Sheet for live sync.');
+      showToast('Preview Mode active — connect your library card in Card for live Hold Shelf sync.');
     } else if (res.ok) {
       const total = res.results.reduce((acc, r) => acc + (r.syncedCount || 0), 0);
       showToast(`Synced ${total} ${total === 1 ? 'hold' : 'holds'} from San Mateo Main Library!`);
@@ -2002,62 +2531,38 @@ async function triggerAvailabilityCheck(force = true) {
   const orig = btn?.textContent;
   if (btn) {
     btn.disabled = true;
-    btn.textContent = 'Checking Main…';
+    btn.textContent = 'Checking Shelves…';
   }
   try {
     const res = await api('/api/log/check-availability', { method: 'POST', body: { force } });
     await loadDashboard();
-    showToast(`Checked San Mateo Main! ${res.onShelfMain} of your To Borrow books are on the shelf right now.`);
+    showToast(`Checked Main Library! ${res.onShelfMain} of your Book Pile titles are on the shelf right now.`);
   } catch (err) {
     showToast(err.message);
   } finally {
     state.isCheckingAvail = false;
     if (btn) {
       btn.disabled = false;
-      btn.textContent = orig || 'Check Main Library';
-    }
-  }
-}
-
-async function triggerMonthlyScout() {
-  if (state.isScouting) return;
-  state.isScouting = true;
-  const btn = document.getElementById('btn-run-scout');
-  const orig = btn?.textContent;
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = 'Scouting…';
-  }
-  try {
-    const res = await api('/api/scout/run', { method: 'POST', body: { maxAdd: 6 } });
-    await loadDashboard();
-    showToast(res.message || `Added ${res.addedCount} new books to your Book Log!`);
-  } catch (err) {
-    showToast(err.message);
-  } finally {
-    state.isScouting = false;
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = orig || '✦ Scout New Books';
+      btn.textContent = orig || 'Check Shelf Status';
     }
   }
 }
 
 async function triggerBatchReserve() {
-  const ids = [...state.selectedLogIds];
+  const ids = [...state.selectedPileIds];
   if (ids.length === 0) return;
   const btn = document.getElementById('btn-batch-reserve');
   if (btn) {
     btn.disabled = true;
-    btn.textContent = `Reserving ${ids.length}…`;
+    btn.textContent = `Placing ${ids.length}…`;
   }
   try {
     const cardId = document.getElementById('reserve-card-select')?.value || '';
     const res = await api('/api/holds/place-batch', { method: 'POST', body: { logIds: ids, cardId } });
-    state.selectedLogIds.clear();
+    state.selectedPileIds.clear();
     await loadDashboard();
-    showToast(res.message || `Reserved ${res.succeeded} books at San Mateo Main Library!`);
-    if (res.succeeded > 0) switchView('grab');
+    showToast(res.message || `Placed holds on ${res.succeeded} books!`);
+    if (res.succeeded > 0) switchView('holds');
   } catch (err) {
     showToast(err.message, err.fallbackUrl ? { url: err.fallbackUrl, label: 'Open SMPL' } : null);
   } finally {
@@ -2070,7 +2575,7 @@ async function triggerSheetSync() {
   try {
     const res = await api('/api/sheets/sync', { method: 'POST', body: {} });
     await loadDashboard();
-    showToast(`Google Sheet synced! ${res.total} total books loaded.`);
+    showToast(`Google Sheet synced (${res.total} saved items)!`);
   } catch (err) {
     showToast(err.message);
   }
@@ -2104,7 +2609,7 @@ function wireEvents() {
     true
   );
 
-  // Delegated navigation + Book & Author Deep-Dive Explorer clicks
+  // Delegated navigation + Book & Author Details Sheet clicks
   document.addEventListener('click', (e) => {
     const bookBtn = e.target.closest('[data-open-book]');
     if (bookBtn) {
@@ -2151,20 +2656,19 @@ function wireEvents() {
   });
 
   document.getElementById('btn-sync-header')?.addEventListener('click', () => triggerSync());
+  document.getElementById('btn-sync-holds-view')?.addEventListener('click', () => triggerSync());
   document.getElementById('btn-sync-all-settings')?.addEventListener('click', () => triggerSync());
   document.getElementById('btn-check-main-avail')?.addEventListener('click', () => triggerAvailabilityCheck(true));
-  document.getElementById('btn-run-scout')?.addEventListener('click', () => triggerMonthlyScout());
   document.getElementById('btn-batch-reserve')?.addEventListener('click', () => triggerBatchReserve());
   document.getElementById('btn-batch-clear')?.addEventListener('click', () => {
-    state.selectedLogIds.clear();
-    renderBookLog(state.dashboard);
+    state.selectedPileIds.clear();
+    renderBookPileView(state.dashboard);
     updateBatchBar();
   });
 
-  document.getElementById('btn-sync-sheet-top')?.addEventListener('click', () => triggerSheetSync());
   document.getElementById('btn-sync-sheet-settings')?.addEventListener('click', () => triggerSheetSync());
 
-  // Live Book Log Search-to-Add input (debounced 250ms) + Reader toggle + Camera ISBN Scanner
+  // Book Pile Search-to-Add input + Reader toggle + Camera ISBN Scanner
   document.getElementById('log-search-input')?.addEventListener('input', (e) => {
     const val = e.target.value;
     if (autocompleteDebounce) clearTimeout(autocompleteDebounce);
@@ -2189,39 +2693,42 @@ function wireEvents() {
     if (file) handleIsbnImageFile(file);
   });
 
-  // Instant Quick Filter inside Book Log
-  document.getElementById('log-quick-filter')?.addEventListener('input', (e) => {
-    state.logSearchText = e.target.value;
-    renderBookLog(state.dashboard);
-  });
-
-  // Book Log filter chips
-  document.querySelectorAll('#log-filters .chip').forEach((chip) => {
+  // Book Pile Filter, Sort & Quick Search
+  document.querySelectorAll('#pile-filters .chip').forEach((chip) => {
     chip.addEventListener('click', () => {
-      state.logFilter = chip.dataset.logFilter;
-      document.querySelectorAll('#log-filters .chip').forEach((c) => c.classList.toggle('active', c === chip));
-      renderBookLog(state.dashboard);
+      state.pileFilter = chip.dataset.pileFilter;
+      document.querySelectorAll('#pile-filters .chip').forEach((c) => c.classList.toggle('active', c === chip));
+      renderBookPileView(state.dashboard);
     });
   });
 
-  // Manual fallback Add to Book Log
+  document.getElementById('pile-sort-select')?.addEventListener('change', (e) => {
+    state.pileSort = e.target.value;
+    renderBookPileView(state.dashboard);
+  });
+
+  document.getElementById('pile-quick-filter')?.addEventListener('input', (e) => {
+    state.pileSearchText = e.target.value;
+    renderBookPileView(state.dashboard);
+  });
+
+  // Manual fallback Add to Book Pile
   document.getElementById('log-add-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const title = document.getElementById('log-title').value.trim();
     if (!title) return;
     const author = document.getElementById('log-author').value.trim();
     const reader = document.getElementById('log-reader')?.value || '4-Year-Old';
-    const status = document.getElementById('log-status').value;
     const theme = document.getElementById('log-theme').value;
     const notes = document.getElementById('log-notes').value.trim();
     e.target.reset();
     applyChildPersonalization(getChildName());
-    showToast(`Saved “${title}” to Book Log!`);
-    await optimisticAddBookToLog({
+    showToast(`Added “${title}” to your Book Pile!`);
+    await optimisticAddBook({
       title,
       author,
       reader,
-      status,
+      status: 'to_borrow',
       source: 'Added by Us',
       theme,
       notes,
@@ -2235,11 +2742,31 @@ function wireEvents() {
     try {
       const res = await api('/api/log/import-csv', { method: 'POST', body: { csv: text } });
       document.getElementById('csv-import-text').value = '';
-      showToast(`Imported ${res.added} new books (${res.total} total in Book Log)!`);
+      showToast(`Imported ${res.added} books into your Book Pile!`);
       await loadDashboard();
     } catch (err) {
       showToast(err.message);
     }
+  });
+
+  // Milestones Search-to-Log + Filter chips
+  document.getElementById('milestone-search-input')?.addEventListener('input', (e) => {
+    const val = e.target.value;
+    if (milestoneAcDebounce) clearTimeout(milestoneAcDebounce);
+    milestoneAcDebounce = setTimeout(() => runMilestoneAutocomplete(val), 250);
+  });
+
+  document.getElementById('milestone-picker-reader')?.addEventListener('change', () => {
+    const val = document.getElementById('milestone-search-input')?.value.trim() || '';
+    if (val.length >= 2) runMilestoneAutocomplete(val);
+  });
+
+  document.querySelectorAll('#milestone-filters .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      state.milestoneFilter = chip.dataset.milestoneFilter;
+      document.querySelectorAll('#milestone-filters .chip').forEach((c) => c.classList.toggle('active', c === chip));
+      renderMilestonesView(state.dashboard);
+    });
   });
 
   // Discover events
@@ -2258,6 +2785,9 @@ function wireEvents() {
     if (state.discoverMode === 'foryou') {
       state.forYouOffset += 1;
       loadForYouPicks();
+    } else if (state.discoverMode === 'newfinds') {
+      state.newFindsPage = (state.newFindsPage % 5) + 1;
+      loadNewFinds(state.newFindsPage);
     } else {
       state.aislePage = (state.aislePage % 6) + 1;
       loadCuratedAisle(state.activeAisle, state.aislePage);
@@ -2289,7 +2819,7 @@ function wireEvents() {
       if (webhookVal) body.webhookUrl = webhookVal;
       await api('/api/sheets/config', { method: 'PUT', body });
       document.getElementById('sheet-webhook-input').value = '';
-      showToast('Google Sheet connection saved securely!');
+      showToast('Google Sheet backup saved!');
       await loadDashboard();
     } catch (err) {
       showToast(err.message);
@@ -2300,7 +2830,7 @@ function wireEvents() {
     e.preventDefault();
     const btn = document.getElementById('btn-save-card');
     btn.disabled = true;
-    btn.textContent = 'Encrypting & Syncing…';
+    btn.textContent = 'Saving & Syncing…';
     try {
       const res = await api('/api/cards', {
         method: 'POST',
@@ -2316,13 +2846,13 @@ function wireEvents() {
       showToast(
         res.syncResult && !res.syncResult.ok
           ? `Card saved! Sync note: ${res.syncResult.error}`
-          : 'Library card encrypted on server & synced with San Mateo Main Library!'
+          : 'Library card saved & synced with San Mateo Main Library!'
       );
     } catch (err) {
       showToast(err.message);
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Save Encrypted & Sync Holds';
+      btn.textContent = 'Save Card & Sync Holds';
     }
   });
 
@@ -2335,10 +2865,9 @@ function wireEvents() {
           familyName: document.getElementById('pref-family-name').value.trim(),
           childName: document.getElementById('pref-child-name')?.value.trim() || 'Liam',
           autoSyncMinutes: Number(document.getElementById('pref-sync-mins').value),
-          autoScoutMonthly: document.getElementById('pref-auto-scout').checked,
         },
       });
-      showToast('Preferences saved!');
+      showToast('Profile saved!');
       await loadDashboard();
     } catch (err) {
       showToast(err.message);
@@ -2355,6 +2884,7 @@ function wireEvents() {
       input.value = '';
       hidePasscodeLock();
       await loadDashboard();
+      loadCurrentDiscoverMode();
     } catch (err) {
       if (errEl) {
         errEl.textContent = err.message;
@@ -2368,7 +2898,16 @@ async function init() {
   wireEvents();
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker
+      .register('/sw.js')
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
+  }
+
+  // Respect URL hash (#holds, #pile, #milestones, #discover, #settings)
+  const initialHash = window.location.hash.replace('#', '').trim();
+  if (initialHash) {
+    state.activeView = normalizeViewName(initialHash);
   }
 
   try {
@@ -2378,6 +2917,10 @@ async function init() {
       return;
     }
     await loadDashboard();
+    switchView(state.activeView);
+    if (state.activeView === 'discover') {
+      loadCurrentDiscoverMode();
+    }
   } catch (err) {
     if (err.message !== 'Family passcode required') {
       showToast('Unable to connect to Bookwerm server.');

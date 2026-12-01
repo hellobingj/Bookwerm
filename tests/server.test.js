@@ -16,6 +16,7 @@ import { BiblioCommonsClient } from '../server/bibliocommons.js';
 import { extractFranchiseStem, isQualityKidFictionCandidate } from '../server/discoveryEngine.js';
 import { isValidCoverImage } from '../server/covers.js';
 import { resetRateLimitsForTests } from '../server/security.js';
+import { normalizeStatus } from '../server/sheets.js';
 
 function startTestServer() {
   const app = createApp();
@@ -143,11 +144,16 @@ test('Family Passcode Gate blocks unauthenticated API requests when APP_PASSCODE
   }
 });
 
-test('Family Book Log supports adding entries, CSV import, and CSV export', async () => {
+test('Book Pile starts empty (no pre-stuffed clutter) and supports adding entries, CSV import, CSV export, and batch holds', async () => {
   delete process.env.APP_PASSCODE;
   resetStoreForTests();
   const srv = await startTestServer();
   try {
+    // Fresh Book Pile has 0 pre-stuffed to_borrow books, while starter loved/liked books power Milestones & Picked for Liam
+    const initialDash = await (await fetch(`${srv.baseUrl}/api/dashboard`)).json();
+    assert.equal(initialDash.summary.pileCount, 0);
+    assert.equal(initialDash.summary.finishedCount, 7);
+
     const addRes = await fetch(`${srv.baseUrl}/api/log`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -157,6 +163,7 @@ test('Family Book Log supports adding entries, CSV import, and CSV export', asyn
         reader: '4-Year-Old',
         status: 'loved',
         theme: 'Bedtime & Cozy',
+        coverUrl: 'https://covers.openlibrary.org/b/isbn/9780142501122-M.jpg',
       }),
     });
     assert.equal(addRes.status, 201);
@@ -178,10 +185,9 @@ test('Family Book Log supports adding entries, CSV import, and CSV export', asyn
     assert.ok(csv.includes('Room on the Broom'));
     assert.ok(csv.includes('Where the Wild Things Are'));
 
-    // Verify 44-book starter catalog + 1-click multi-select batch reserve
+    // Only the 2 user-imported books appear in Book Pile
     const dash = await (await fetch(`${srv.baseUrl}/api/dashboard`)).json();
-    assert.ok(dash.bookLog.length >= 44);
-    const toBorrow = dash.bookLog.filter((b) => b.status === 'to_borrow').slice(0, 2);
+    const toBorrow = dash.bookLog.filter((b) => b.status === 'to_borrow');
     assert.equal(toBorrow.length, 2);
 
     const batchRes = await fetch(`${srv.baseUrl}/api/holds/place-batch`, {
@@ -446,3 +452,75 @@ test('Deterministic cold-start IDs, optimistic tmp_ title fallback, CSV formula 
   }
 });
 
+
+test('5-Tab Lifecycle: Hold pickup -> Checked Out -> Loved/Liked/Disliked/Didnt-Read Milestones + Legacy auto-seed cleanup', async () => {
+  delete process.env.APP_PASSCODE;
+  resetStoreForTests();
+  const srv = await startTestServer();
+
+  try {
+    // 1. Status normalization handles substring edge cases cleanly
+    assert.equal(normalizeStatus('Loved ❤️'), 'loved');
+    assert.equal(normalizeStatus('Liked 👍'), 'liked');
+    assert.equal(normalizeStatus('Disliked 👎'), 'skip');
+    assert.equal(normalizeStatus("Didn't Love 👎"), 'skip');
+    assert.equal(normalizeStatus("Didn't Read ⏭️"), 'didnt_read');
+    assert.equal(normalizeStatus('Checked Out 📖'), 'checked_out');
+    assert.equal(normalizeStatus('Book Pile'), 'to_borrow');
+
+    // 2. CSP allows https: in connect-src so Service Worker & browser image fetches never fail
+    const health = await fetch(`${srv.baseUrl}/api/health`);
+    assert.ok((health.headers.get('content-security-policy') || '').includes("connect-src 'self' https:"));
+
+    // 3. Hydrating legacy Sheet strips V1 auto-seeded To Borrow clutter while keeping real user items & holds
+    replaceBookLogFromSheet([
+      { date: '2026-11-26', title: 'Dragons Love Tacos', author: 'Adam Rubin', status: 'Loved ❤️', source: 'Your Favorite' },
+      { date: '2026-11-26', title: 'Broken', author: 'X. Fang', status: 'To Borrow', source: 'NYT & B&N Best' },
+      { date: '2026-11-28', title: 'Boys Adrift', author: 'Leonard Sax', status: 'To Borrow', source: 'Monthly Scout · Nov 2026' },
+      { date: '2026-11-28', title: 'Legion', author: '', status: 'To Borrow', source: 'Added by Us' },
+      { date: '2026-11-26', title: 'Knight Owl', author: 'Christopher Denise', status: 'On Hold', source: 'Caldecott & B&N' },
+    ]);
+
+    let dash = await (await fetch(`${srv.baseUrl}/api/dashboard`)).json();
+    const titles = dash.bookLog.map((b) => b.title);
+    assert.ok(titles.includes('Dragons Love Tacos'));
+    assert.ok(titles.includes('Legion'));
+    assert.ok(titles.includes('Knight Owl'));
+    assert.equal(titles.includes('Broken'), false);
+    assert.equal(titles.includes('Boys Adrift'), false);
+    assert.equal(dash.summary.pileCount, 1); // Only 'Legion'!
+
+    // 4. Marking a hold Picked Up moves it to checked_out for post-rental Milestones rating
+    const readyHold = dash.holds.find((h) => h.status === 'ready');
+    await fetch(`${srv.baseUrl}/api/holds/${readyHold.id}/grab`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ grabbed: true }),
+    });
+
+    dash = await (await fetch(`${srv.baseUrl}/api/dashboard`)).json();
+    const rental = dash.bookLog.find((b) => b.title === readyHold.title);
+    assert.equal(rental.status, 'checked_out');
+    assert.equal(dash.summary.checkedOutCount, 1);
+
+    // 5. Marking rental as "Didn't Read" does NOT inflate finishedCount, whereas "Loved" increments finishedCount!
+    await fetch(`${srv.baseUrl}/api/log/${rental.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'didnt_read', title: rental.title }),
+    });
+    dash = await (await fetch(`${srv.baseUrl}/api/dashboard`)).json();
+    assert.equal(dash.summary.finishedCount, 1); // Still only Dragons Love Tacos
+
+    await fetch(`${srv.baseUrl}/api/log/${rental.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'loved', title: rental.title }),
+    });
+    dash = await (await fetch(`${srv.baseUrl}/api/dashboard`)).json();
+    assert.equal(dash.summary.finishedCount, 2);
+  } finally {
+    resetStoreForTests();
+    await srv.close();
+  }
+});

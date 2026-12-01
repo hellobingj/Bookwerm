@@ -5,7 +5,7 @@ import path from 'node:path';
 import { LIBRARY_CONFIG } from './config.js';
 import { decryptSecret, encryptSecret, maskCardNumber } from './crypto.js';
 import { normalizeBookTitle, normalizeIsoDate, normalizeStatus } from './sheets.js';
-import { buildStarterBookLog } from './curatedSeed.js';
+import { buildKnownCuratedCatalog, buildStarterBookLog } from './curatedSeed.js';
 import {
   cleanBoundedString,
   isAllowedGoogleWebhookUrl,
@@ -16,6 +16,27 @@ export function deterministicLogId(title) {
   const norm = normalizeBookTitle(title);
   const hash = crypto.createHash('sha1').update(`bookwerm:${norm}`).digest('hex').slice(0, 12);
   return `log_${hash}`;
+}
+
+export function sanitizeCoverUrl(rawUrl, fallback = '') {
+  if (!rawUrl || typeof rawUrl !== 'string') return fallback;
+  const upgraded = rawUrl.trim().replace(/^http:\/\/(?!127\.0\.0\.1|localhost)/i, 'https://');
+  return sanitizeHttpUrl(upgraded, fallback);
+}
+
+const LEGACY_AUTO_SEED_SOURCES =
+  /^(b&n best kids|nyt & b&n best|nyt best kids|caldecott & b&n|caldecott & nyt|caldecott winner|matches your favorites|monthly scout\b)/i;
+
+/**
+ * Identifies legacy V1 auto-populated "To Borrow" rows that the user never explicitly added to their Book Pile.
+ * Preserves 100% of On Hold, Checked Out, Loved, Liked, Disliked, Didn't Read, and user-added Book Pile items.
+ */
+export function isLegacyAutoSeededPileRow(row) {
+  if (!row) return false;
+  const st = normalizeStatus(row.status || 'to_borrow');
+  if (st !== 'to_borrow') return false;
+  const src = String(row.source || '').trim();
+  return LEGACY_AUTO_SEED_SOURCES.test(src);
 }
 
 const DATA_DIR = process.env.VERCEL
@@ -32,13 +53,13 @@ function addDaysIso(daysFromNow) {
 function buildDemoSeed() {
   const demoCardId = 'card_demo_family';
   return {
-    version: 4,
+    version: 5,
     settings: {
       familyName: 'Our Family',
       childName: process.env.CHILD_NAME?.trim() || 'Liam',
       defaultBranch: 'main',
       autoSyncMinutes: Number(process.env.SYNC_INTERVAL_MINUTES ?? 30),
-      autoScoutMonthly: true,
+      autoScoutMonthly: false,
       lastScoutAt: null,
       googleSheetUrl: process.env.GOOGLE_SHEET_URL?.trim() || '',
       sheetWebhookEnc: process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim()
@@ -65,7 +86,7 @@ function buildDemoSeed() {
       {
         id: 'hold_demo_1',
         cardId: demoCardId,
-        bibId: 'S76C3645337',
+        bibId: 'S76C3457993',
         title: 'Knight Owl',
         author: 'Christopher Denise',
         format: 'Picture Book',
@@ -83,7 +104,7 @@ function buildDemoSeed() {
       {
         id: 'hold_demo_2',
         cardId: demoCardId,
-        bibId: 'S76C3645338',
+        bibId: 'S76C3630496',
         title: 'The Bakery Dragon',
         author: 'Devin Elle Kurtz',
         format: 'Picture Book',
@@ -151,14 +172,16 @@ function persist() {
 }
 
 function ensureMigrations() {
-  if (!Array.isArray(state.bookLog) || state.bookLog.length === 0) {
+  if (!Array.isArray(state.bookLog)) {
     state.bookLog = buildStarterBookLog();
+  } else {
+    state.bookLog = state.bookLog.filter((b) => !isLegacyAutoSeededPileRow(b));
   }
   if (!state.settings) state.settings = {};
   if (!state.settings.childName) {
     state.settings.childName = process.env.CHILD_NAME?.trim() || 'Liam';
   }
-  if (state.settings.autoScoutMonthly === undefined) state.settings.autoScoutMonthly = true;
+  if (state.settings.autoScoutMonthly === undefined) state.settings.autoScoutMonthly = false;
   if (state.settings.lastScoutAt === undefined) state.settings.lastScoutAt = null;
   if (process.env.GOOGLE_SHEET_URL?.trim()) {
     state.settings.googleSheetUrl = process.env.GOOGLE_SHEET_URL.trim();
@@ -411,7 +434,7 @@ export function replaceCardHolds(cardId, fetchedHolds) {
       title: raw.title,
       author: raw.author || '',
       format: raw.format || 'Book',
-      coverUrl: raw.coverUrl || '',
+      coverUrl: sanitizeCoverUrl(raw.coverUrl || ''),
       status: raw.status || 'waiting',
       pickupBranch: 'main',
       pickupBy: raw.pickupBy || null,
@@ -436,7 +459,7 @@ export function addHoldRecord(hold) {
     title: hold.title,
     author: hold.author || '',
     format: hold.format || 'Picture Book',
-    coverUrl: hold.coverUrl || '',
+    coverUrl: sanitizeCoverUrl(hold.coverUrl || ''),
     status: hold.status || 'in_transit',
     pickupBranch: 'main',
     pickupBy: hold.pickupBy || null,
@@ -467,6 +490,24 @@ export function toggleHoldGrabbed(holdId, grabbed) {
       grabbedAt: new Date().toISOString(),
     });
     s.history = s.history.slice(0, 40);
+
+    // Move picked-up rental into "Checked Out" so family can rate it (Loved / Liked / Disliked / Didn't Read) for Milestones!
+    const norm = normalizeBookTitle(hold.title);
+    const existingLog = s.bookLog.find((b) => normalizeBookTitle(b.title) === norm);
+    const alreadyFinished =
+      existingLog && ['loved', 'liked', 'skip', 'didnt_read', 'read'].includes(existingLog.status);
+    if (!alreadyFinished) {
+      upsertBookLogEntry({
+        title: hold.title,
+        author: hold.author || '',
+        status: 'checked_out',
+        source: existingLog?.source || 'Hold Shelf Rental',
+        theme: existingLog?.theme || hold.format || 'Picture Book',
+        coverUrl: hold.coverUrl || existingLog?.coverUrl || '',
+        catalogUrl: hold.catalogUrl || existingLog?.catalogUrl || '',
+        bibId: hold.bibId || existingLog?.bibId || '',
+      });
+    }
   }
   persist();
   return hold;
@@ -497,7 +538,7 @@ export function addQueueItem(item) {
     title: String(item.title || '').trim(),
     author: String(item.author || '').trim(),
     format: item.format || 'Picture Book',
-    coverUrl: item.coverUrl || '',
+    coverUrl: sanitizeCoverUrl(item.coverUrl || ''),
     bibId: item.bibId || '',
     requestedBy: String(item.requestedBy || '4-Year-Old').trim(),
     preferredBranch: 'main',
@@ -523,7 +564,7 @@ export function removeQueueItem(queueId) {
 }
 
 /* ==========================================================================
-   Family Book Log (Vetted NYT/B&N/Caldecott + Favorites + Monthly Scout)
+   Book Pile, Checked Out Rentals & Milestones History
    ========================================================================== */
 
 export function upsertBookLogEntry(entry) {
@@ -533,6 +574,7 @@ export function upsertBookLogEntry(entry) {
 
   const norm = normalizeBookTitle(title);
   const existing = s.bookLog.find((b) => normalizeBookTitle(b.title) === norm);
+  const known = buildKnownCuratedCatalog().find((b) => normalizeBookTitle(b.title) === norm);
 
   if (existing) {
     if (entry.author) existing.author = cleanBoundedString(entry.author, 180);
@@ -541,7 +583,8 @@ export function upsertBookLogEntry(entry) {
     if (entry.source) existing.source = cleanBoundedString(entry.source, 80);
     if (entry.theme) existing.theme = cleanBoundedString(entry.theme, 80);
     if (entry.notes !== undefined) existing.notes = cleanBoundedString(entry.notes, 800);
-    if (entry.coverUrl) existing.coverUrl = sanitizeHttpUrl(entry.coverUrl, existing.coverUrl);
+    if (entry.coverUrl) existing.coverUrl = sanitizeCoverUrl(entry.coverUrl, existing.coverUrl);
+    else if (!existing.coverUrl && known?.coverUrl) existing.coverUrl = sanitizeCoverUrl(known.coverUrl);
     if (entry.catalogUrl) existing.catalogUrl = sanitizeHttpUrl(entry.catalogUrl, existing.catalogUrl);
     if (entry.bibId) existing.bibId = cleanBoundedString(entry.bibId, 40);
     if (entry.smplAvailability) existing.smplAvailability = entry.smplAvailability;
@@ -555,13 +598,13 @@ export function upsertBookLogEntry(entry) {
     id: deterministicLogId(title),
     date: normalizeIsoDate(entry.date),
     title,
-    author: cleanBoundedString(entry.author, 180),
+    author: cleanBoundedString(entry.author || known?.author, 180),
     reader: cleanBoundedString(entry.reader, 60, '4-Year-Old'),
     status: normalizeStatus(entry.status || 'to_borrow'),
     source: cleanBoundedString(entry.source, 80, 'Added by Us'),
-    theme: cleanBoundedString(entry.theme, 80, 'Picture Book'),
+    theme: cleanBoundedString(entry.theme || known?.theme, 80, 'Picture Book'),
     notes: cleanBoundedString(entry.notes, 800),
-    coverUrl: sanitizeHttpUrl(entry.coverUrl),
+    coverUrl: sanitizeCoverUrl(entry.coverUrl || known?.coverUrl || ''),
     catalogUrl: sanitizeHttpUrl(entry.catalogUrl, defaultCatalogUrl),
     bibId: cleanBoundedString(entry.bibId, 40),
     smplAvailability: entry.smplAvailability || null,
@@ -581,6 +624,7 @@ export function patchBookLogEntry(id, patch = {}) {
   }
   if (!entry) return null;
   if (patch.status) entry.status = normalizeStatus(patch.status);
+  if (patch.source) entry.source = cleanBoundedString(patch.source, 80);
   if (patch.notes !== undefined) entry.notes = cleanBoundedString(patch.notes, 800);
   if (patch.theme) entry.theme = cleanBoundedString(patch.theme, 80);
   if (patch.reader) entry.reader = cleanBoundedString(patch.reader, 60);
@@ -596,7 +640,7 @@ export function applyAvailabilityUpdates(updatesMap) {
     if (!avail) continue;
     entry.smplAvailability = avail;
     if (avail.bibId) entry.bibId = cleanBoundedString(avail.bibId, 40);
-    if (avail.coverUrl) entry.coverUrl = sanitizeHttpUrl(avail.coverUrl, entry.coverUrl);
+    if (avail.coverUrl) entry.coverUrl = sanitizeCoverUrl(avail.coverUrl, entry.coverUrl);
     if (avail.catalogUrl) entry.catalogUrl = sanitizeHttpUrl(avail.catalogUrl, entry.catalogUrl);
     changed += 1;
   }
@@ -613,7 +657,7 @@ export function bulkMergeBookLog(rows) {
     if (!row?.title) continue;
     const norm = normalizeBookTitle(row.title);
     const exists = s.bookLog.some((b) => normalizeBookTitle(b.title) === norm);
-    const saved = upsertBookLogEntry(row);
+    const saved = upsertBookLogEntry({ ...row, source: row.source || 'Added by Us' });
     touched.push(saved);
     if (exists) updated += 1;
     else added += 1;
@@ -622,39 +666,41 @@ export function bulkMergeBookLog(rows) {
 }
 
 /**
- * Hydrates Book Log authoritatively from Google Sheets (using deterministic IDs across serverless instances).
+ * Hydrates Book Pile & Milestones from Google Sheets (filtering out legacy auto-stuffed V1 To Borrow clutter).
  */
 export function replaceBookLogFromSheet(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return { total: loadStore().bookLog.length };
   const s = loadStore();
   const prevByNorm = new Map(s.bookLog.map((b) => [normalizeBookTitle(b.title), b]));
-  const starterByNorm = new Map(buildStarterBookLog().map((b) => [normalizeBookTitle(b.title), b]));
+  const knownByNorm = new Map(buildKnownCuratedCatalog().map((b) => [normalizeBookTitle(b.title), b]));
 
   const next = [];
   const seen = new Set();
   for (const row of rows) {
     if (!row?.title) continue;
+    if (isLegacyAutoSeededPileRow(row)) continue;
+
     const title = cleanBoundedString(row.title, 240);
     const norm = normalizeBookTitle(title);
     if (!norm || seen.has(norm)) continue;
     seen.add(norm);
 
     const prev = prevByNorm.get(norm);
-    const starter = starterByNorm.get(norm);
+    const known = knownByNorm.get(norm);
     const defaultCatalogUrl = `${LIBRARY_CONFIG.catalogBaseUrl}/v2/search?query=${encodeURIComponent(title)}&searchType=smart`;
     next.push({
-      id: starter?.id || deterministicLogId(title),
+      id: known?.id && (known.status === 'loved' || known.status === 'liked') ? known.id : deterministicLogId(title),
       date: normalizeIsoDate(row.date || prev?.date),
       title,
-      author: cleanBoundedString(row.author || prev?.author || starter?.author, 180),
+      author: cleanBoundedString(row.author || prev?.author || known?.author, 180),
       reader: cleanBoundedString(row.reader || prev?.reader, 60, '4-Year-Old'),
       status: normalizeStatus(row.status || prev?.status || 'to_borrow'),
-      source: cleanBoundedString(row.source || prev?.source || starter?.source, 80, 'Added by Us'),
-      theme: cleanBoundedString(row.theme || prev?.theme || starter?.theme, 80, 'Picture Book'),
+      source: cleanBoundedString(row.source || prev?.source || known?.source, 80, 'Added by Us'),
+      theme: cleanBoundedString(row.theme || prev?.theme || known?.theme, 80, 'Picture Book'),
       notes: cleanBoundedString(row.notes ?? prev?.notes ?? '', 800),
-      coverUrl: sanitizeHttpUrl(prev?.coverUrl || starter?.coverUrl || ''),
+      coverUrl: sanitizeCoverUrl(prev?.coverUrl || known?.coverUrl || ''),
       catalogUrl: sanitizeHttpUrl(
-        row.catalogUrl || prev?.catalogUrl || starter?.catalogUrl,
+        row.catalogUrl || prev?.catalogUrl || known?.catalogUrl,
         defaultCatalogUrl
       ),
       bibId: cleanBoundedString(row.bibId || prev?.bibId || '', 40),

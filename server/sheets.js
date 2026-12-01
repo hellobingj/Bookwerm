@@ -52,25 +52,59 @@ export function normalizeIsoDate(raw) {
 }
 
 export function normalizeStatus(raw) {
-  const s = String(raw || '').toLowerCase();
-  if (s.includes('love') || s.includes('❤') || s.includes('favorite')) return 'loved';
-  if (s.includes('like') || s.includes('👍')) return 'liked';
-  if (s.includes('borrow') || s.includes('want') || s.includes('reserve')) return 'to_borrow';
-  if (s.includes('hold')) return 'on_hold';
-  if (s.includes('skip') || s.includes('didn') || s.includes('dislike') || s.includes('👎')) return 'skip';
+  const s = String(raw || '').toLowerCase().trim();
+  if (!s) return 'to_borrow';
+  if (
+    s === 'didnt_read' ||
+    s.includes("didn't read") ||
+    s.includes('didnt read') ||
+    s.includes('not read') ||
+    s.includes('unread') ||
+    s.includes('⏭')
+  ) {
+    return 'didnt_read';
+  }
+  if (
+    s === 'skip' ||
+    s === 'dislike' ||
+    s === 'disliked' ||
+    s.includes('dislike') ||
+    s.includes("didn't love") ||
+    s.includes('didnt love') ||
+    s.includes('👎')
+  ) {
+    return 'skip';
+  }
+  if (s === 'checked_out' || s.includes('checked out') || s.includes('rented') || s.includes('reading')) {
+    return 'checked_out';
+  }
+  if (s === 'to_borrow' || s.includes('borrow') || s.includes('pile') || s.includes('want') || s.includes('reserve')) {
+    return 'to_borrow';
+  }
+  if (s === 'on_hold' || s.includes('hold')) {
+    return 'on_hold';
+  }
+  if (s === 'loved' || s.includes('love') || s.includes('❤') || s.includes('favorite')) {
+    return 'loved';
+  }
+  if (s === 'liked' || s.includes('like') || s.includes('👍')) {
+    return 'liked';
+  }
   return 'read';
 }
 
 export function formatStatusForSheet(status) {
   const map = {
-    to_borrow: 'To Borrow',
+    to_borrow: 'Book Pile',
     on_hold: 'On Hold',
+    checked_out: 'Checked Out 📖',
     loved: 'Loved ❤️',
     liked: 'Liked 👍',
-    read: 'Read',
-    skip: "Didn't Love 👎",
+    read: 'Read ✓',
+    skip: 'Disliked 👎',
+    didnt_read: "Didn't Read ⏭️",
   };
-  return map[status] || 'To Borrow';
+  return map[status] || 'Book Pile';
 }
 
 export function parseBookLogCsv(csvText) {

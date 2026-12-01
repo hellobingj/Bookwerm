@@ -73,7 +73,7 @@ function coverFromIsbnOrFallback(isbns = [], fallbackUrl = '') {
   if (isbn13) {
     return `https://images.booksense.com/images/${isbn13.slice(-3)}/${isbn13.slice(-6, -3)}/${isbn13}.jpg`;
   }
-  if (fallbackUrl) return fallbackUrl;
+  if (fallbackUrl) return String(fallbackUrl).replace(/^http:\/\//i, 'https://');
   const anyIsbn = cleanIsbns[0];
   if (anyIsbn) {
     return `https://covers.openlibrary.org/b/isbn/${anyIsbn}-M.jpg?default=false`;
@@ -1393,3 +1393,66 @@ export async function autocompleteCatalogBooks({ query = '', reader = 'kids', lo
     results: results.slice(0, 10),
   };
 }
+
+/**
+ * "New Finds" — Browseable shelf of newly acquired children's picture books at San Mateo Main Library.
+ * Replaces the old background "Monthly Scout" so families choose what enters their Book Pile!
+ */
+export async function getNewFinds({ mainOnly = true, hideRead = true, page = 1, logMap = new Map() } = {}) {
+  const safePage = Math.max(1, Math.min(6, Number(page) || 1));
+  const cacheKey = `newfinds:${mainOnly}:${safePage}`;
+  let baseItems = getCached(cacheKey);
+
+  if (!baseItems) {
+    try {
+      const { results } = await searchSmplWithMainStatus(
+        {
+          query: 'picture books',
+          searchType: 'smart',
+          sort: 'NEWLY_ACQUIRED',
+          f_AUDIENCE: 'juvenile',
+          f_FORMAT: 'BK',
+          f_PRIMARY_LANGUAGE: 'eng',
+          page: String(safePage),
+          limit: '24',
+        },
+        { mainOnly, physicalOnly: true }
+      );
+
+      baseItems = results
+        .filter((item) => isQualityKidFictionCandidate(item))
+        .map((item) => ({
+          ...item,
+          matchReason: item.year ? `New Find · ${item.year}` : 'New at Library',
+        }));
+      if (baseItems.length > 0) {
+        setCached(cacheKey, baseItems);
+      }
+    } catch {
+      baseItems = [];
+    }
+  }
+
+  if (!baseItems || baseItems.length === 0) {
+    const fallback = await getAwardFeed({ feedId: 'best_2026', mainOnly, hideRead, logMap });
+    return {
+      ...fallback,
+      sourceLabel: mainOnly ? 'New Finds · On Shelf at Main' : 'New Finds · San Mateo Library',
+    };
+  }
+
+  const readStatuses = new Set(['loved', 'liked', 'read', 'skip', 'on_hold', 'checked_out']);
+  const filtered = baseItems
+    .filter((item) => {
+      if (!hideRead) return true;
+      const st = logMap.get(normalizeBookTitle(item.title));
+      return !st || !readStatuses.has(st);
+    })
+    .slice(0, 18);
+
+  return {
+    results: filtered,
+    sourceLabel: mainOnly ? 'New Finds · On Shelf at Main Now' : 'New Finds · San Mateo Library',
+  };
+}
+

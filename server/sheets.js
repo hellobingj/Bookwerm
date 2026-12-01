@@ -55,6 +55,16 @@ export function normalizeStatus(raw) {
   const s = String(raw || '').toLowerCase().trim();
   if (!s) return 'to_borrow';
   if (
+    s === 'dismissed' ||
+    s === 'hidden' ||
+    s.includes('hidden') ||
+    s.includes('not interested') ||
+    s.includes('not for us') ||
+    s.includes('✕')
+  ) {
+    return 'dismissed';
+  }
+  if (
     s === 'didnt_read' ||
     s.includes("didn't read") ||
     s.includes('didnt read') ||
@@ -103,6 +113,7 @@ export function formatStatusForSheet(status) {
     read: 'Read ✓',
     skip: 'Disliked 👎',
     didnt_read: "Didn't Read ⏭️",
+    dismissed: 'Hidden ✕',
   };
   return map[status] || 'Book Pile';
 }

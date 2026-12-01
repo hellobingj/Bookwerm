@@ -373,6 +373,7 @@ export function createApp() {
     const lovedCount = store.bookLog.filter(
       (b) => (b.status === 'loved' || b.status === 'liked') && !/parent|adult/i.test(b.reader || '')
     ).length;
+    const dismissedCount = store.bookLog.filter((b) => b.status === 'dismissed').length;
     const onShelfAtMainCount = store.bookLog.filter(
       (b) => b.status === 'to_borrow' && b.smplAvailability?.status === 'on_shelf_main'
     ).length;
@@ -400,25 +401,34 @@ export function createApp() {
         checkedOutCount,
         finishedCount,
         lovedCount,
+        dismissedCount,
         onShelfAtMainCount,
         logCount: store.bookLog.length,
       },
     });
   });
 
-  // "Picked for Liam" — 6 ultra-high-signal next reads based on Loved ❤️ books & librarian co-occurrence
+  // "Picked for Liam" — 6-source personalized next reads (150+ candidates, zero repeats!)
   app.get('/api/catalog/for-you', async (req, res) => {
-    const { mainOnly = 'true', offset = '0' } = req.query;
+    const { mainOnly = 'true', offset = '0', exclude = '' } = req.query;
     const store = getStore();
     const publicSettings = getPublicSettings();
     const kidFavorites = getLovedBooks('kid');
     const favorites = kidFavorites.length > 0 ? kidFavorites : getLovedBooks();
+    const excludeNorms = String(exclude || '')
+      .slice(0, 8000)
+      .split('|')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 220);
+
     const data = await getPickedForChild({
       favorites,
       logEntries: store.bookLog,
       logMap: getBookLogMap(),
       mainOnly: mainOnly !== 'false',
       offset: Number(offset) || 0,
+      excludeNorms,
       childName: publicSettings.childName || 'Liam',
     });
     res.json(data);

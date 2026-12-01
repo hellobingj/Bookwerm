@@ -12,6 +12,8 @@ const state = {
   aislePage: 1,
   newFindsPage: 1,
   forYouOffset: 0,
+  forYouSeen: new Set(),
+  forYouReserve: [],
   mainOnly: true,
   hideRead: true,
   pileFilter: 'all',
@@ -78,21 +80,42 @@ function getChildName() {
   return state.dashboard?.settings?.childName || 'Liam';
 }
 
+function getActiveCardId() {
+  return state.dashboard?.cards?.[0]?.id || '';
+}
+
 function isParentReader(readerVal) {
   return /parent|adult|grown/i.test(String(readerVal || ''));
 }
 
-function showToast(message, link = null) {
+function showToast(message, linkOrAction = null) {
   const el = document.getElementById('toast');
   if (!el) return;
   if (toastTimer) clearTimeout(toastTimer);
-  const cleanHref = link?.url ? safeUrl(link.url, '') : '';
+
+  if (linkOrAction && typeof linkOrAction.onClick === 'function') {
+    el.innerHTML = `<span>${esc(message)}</span><button type="button" class="toast-action-btn" id="toast-inline-action">${esc(linkOrAction.label || 'Undo')}</button>`;
+    document.getElementById('toast-inline-action')?.addEventListener(
+      'click',
+      () => {
+        el.classList.add('hidden');
+        if (toastTimer) clearTimeout(toastTimer);
+        linkOrAction.onClick();
+      },
+      { once: true }
+    );
+    el.classList.remove('hidden');
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 6500);
+    return;
+  }
+
+  const cleanHref = linkOrAction?.url ? safeUrl(linkOrAction.url, '') : '';
   el.innerHTML =
-    link && cleanHref
-      ? `<span>${esc(message)}</span><a href="${esc(cleanHref)}" target="_blank" rel="noopener noreferrer">${esc(link.label)} ↗</a>`
+    linkOrAction && cleanHref
+      ? `<span>${esc(message)}</span><a href="${esc(cleanHref)}" target="_blank" rel="noopener noreferrer">${esc(linkOrAction.label)} ↗</a>`
       : `<span>${esc(message)}</span>`;
   el.classList.remove('hidden');
-  toastTimer = setTimeout(() => el.classList.add('hidden'), link ? 6500 : 3200);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), linkOrAction ? 6500 : 3200);
 }
 
 async function api(url, options = {}) {
@@ -153,6 +176,7 @@ function formatStatusBadge(status) {
     read: { text: 'Finished ✓', cls: 'tag-available' },
     skip: { text: 'Disliked 👎', cls: '' },
     didnt_read: { text: 'Didn’t Read ⏭️', cls: '' },
+    dismissed: { text: 'Hidden ✕', cls: '' },
   };
   return map[status] || { text: 'In Book Pile', cls: 'tag-shelf' };
 }
@@ -250,6 +274,7 @@ function recomputeLocalSummary() {
   d.summary.lovedCount = log.filter(
     (b) => (b.status === 'loved' || b.status === 'liked') && !isParentReader(b.reader)
   ).length;
+  d.summary.dismissedCount = log.filter((b) => b.status === 'dismissed').length;
   d.summary.onShelfAtMainCount = log.filter(
     (b) => b.status === 'to_borrow' && b.smplAvailability?.status === 'on_shelf_main'
   ).length;
@@ -309,6 +334,7 @@ async function optimisticSetBookStatus(id, nextStatus, { toastMsg = '' } = {}) {
       liked: `Saved “${entry.title}” as Liked 👍 in Milestones! 🎉`,
       skip: `Logged “${entry.title}” as Disliked 👎 in Milestones.`,
       didnt_read: `Marked “${entry.title}” as Didn’t Read ⏭️ (not counted toward badges).`,
+      dismissed: `Hidden “${entry.title}” from suggestions.`,
       to_borrow: `Added “${entry.title}” to your Book Pile!`,
       checked_out: `Moved “${entry.title}” to Reading at Home!`,
     };
@@ -487,7 +513,7 @@ function applyChildPersonalization(childName) {
 
   const fySub = document.getElementById('foryou-subtitle');
   if (fySub) {
-    fySub.innerHTML = `6 unread books matched to <strong>${esc(childName)}</strong>’s ❤️ favorites using children’s librarian lists—tap <strong>+ Book Pile</strong> to save any book you want to borrow!`;
+    fySub.innerHTML = `6 unread books matched to <strong>${esc(childName)}</strong>’s ❤️ favorites, decade bestsellers &amp; librarian lists—tap <strong>+ Book Pile</strong> to save, or <strong>✕ Hide</strong> to permanently skip a suggestion!`;
   }
 
   const discHero = document.getElementById('discover-hero-subtitle');
@@ -512,7 +538,6 @@ function renderAllViews() {
   renderBookPileView(d);
   renderMilestonesView(d);
   renderSettings(d);
-  populateCardSelector(d);
   renderDiscoverResults();
   updateBatchBar();
 }
@@ -528,18 +553,6 @@ function renderDashboard() {
 /* ==========================================================================
    TAB 1: DISCOVER (Picked for Liam, Award Winners, New Finds, Themes, Search)
    ========================================================================== */
-
-function populateCardSelector(d) {
-  const cardSelect = document.getElementById('reserve-card-select');
-  if (!cardSelect) return;
-  const prev = cardSelect.value;
-  cardSelect.innerHTML = d.cards
-    .map((c) => `<option value="${esc(c.id)}">${esc(c.label)} (${esc(c.shelfName)})</option>`)
-    .join('');
-  if (prev && d.cards.some((c) => c.id === prev)) {
-    cardSelect.value = prev;
-  }
-}
 
 function renderFeedChips(feeds) {
   const container = document.getElementById('feed-chips');
@@ -625,7 +638,7 @@ function switchDiscoverMode(mode) {
 }
 
 function loadCurrentDiscoverMode() {
-  if (state.discoverMode === 'foryou') loadForYouPicks();
+  if (state.discoverMode === 'foryou') loadForYouPicks({ isShowMore: false });
   else if (state.discoverMode === 'feeds') loadAwardFeed(state.activeFeed);
   else if (state.discoverMode === 'newfinds') loadNewFinds(state.newFindsPage);
   else if (state.discoverMode === 'aisles') loadCuratedAisle(state.activeAisle, state.aislePage);
@@ -638,15 +651,36 @@ function loadCurrentDiscoverMode() {
   }
 }
 
-async function loadForYouPicks() {
+async function loadForYouPicks({ isShowMore = false } = {}) {
   const container = document.getElementById('discover-results');
   const sourceEl = document.getElementById('discover-source-label');
+  if (!isShowMore) {
+    state.forYouOffset = 0;
+    state.forYouSeen.clear();
+  }
   if (container) {
     container.innerHTML = `<p class="meta-caption">Finding 6 personalized next reads for ${esc(getChildName())}…</p>`;
   }
   try {
-    const data = await api(`/api/catalog/for-you?mainOnly=${state.mainOnly}&offset=${state.forYouOffset}`);
+    const params = new URLSearchParams({
+      mainOnly: String(state.mainOnly),
+      offset: String(state.forYouOffset),
+    });
+    if (isShowMore && state.forYouSeen.size > 0) {
+      params.set('exclude', [...state.forYouSeen].slice(-200).join('|'));
+    }
+    const data = await api(`/api/catalog/for-you?${params.toString()}`);
+    if (data.wrappedAround && isShowMore) {
+      state.forYouSeen.clear();
+      state.forYouOffset = 0;
+      showToast(`You’ve browsed all ${data.totalCandidates || ''} recommendations! Starting fresh from #1.`);
+    }
     state.discoverResults = data.results || [];
+    state.forYouReserve = data.reservePool || [];
+    for (const item of state.discoverResults) {
+      const n = normalizeTitleLocal(item.title);
+      if (n) state.forYouSeen.add(n);
+    }
     if (sourceEl) sourceEl.textContent = data.sourceLabel || '';
     renderDiscoverResults();
   } catch (err) {
@@ -744,6 +778,69 @@ async function runCatalogSearch(queryOverride) {
   }
 }
 
+function dismissSuggestedBookAt(idx) {
+  const book = state.discoverResults[idx];
+  if (!book) return;
+
+  const prevDiscover = [...state.discoverResults];
+  const prevReserve = [...state.forYouReserve];
+  const isAdultSearch =
+    state.discoverMode === 'search' && document.getElementById('search-audience-select')?.value === 'adult';
+
+  // Replace in-place immediately on Picked for Liam if we have a reserve candidate ready; otherwise remove card
+  if (state.discoverMode === 'foryou') {
+    const visibleNorms = new Set(state.discoverResults.map((b) => normalizeTitleLocal(b.title)));
+    const nextIdx = state.forYouReserve.findIndex((cand) => {
+      const n = normalizeTitleLocal(cand.title);
+      return n && !visibleNorms.has(n) && !findLoggedEntryByTitle(cand.title);
+    });
+    if (nextIdx >= 0) {
+      const [replacement] = state.forYouReserve.splice(nextIdx, 1);
+      state.discoverResults.splice(idx, 1, replacement);
+      state.forYouSeen.add(normalizeTitleLocal(replacement.title));
+    } else {
+      state.discoverResults.splice(idx, 1);
+    }
+  } else {
+    state.discoverResults.splice(idx, 1);
+  }
+
+  optimisticAddBook({
+    title: book.title,
+    author: book.author,
+    reader: isAdultSearch ? 'Parents' : '4-Year-Old',
+    status: 'dismissed',
+    source: 'Hidden Suggestion',
+    theme: isAdultSearch
+      ? 'Grown-Up Read'
+      : book.format === 'Graphic Novel'
+        ? 'Early Graphic Novels'
+        : 'Picture Book',
+    coverUrl: book.coverUrl,
+    catalogUrl: book.catalogUrl,
+    bibId: book.bibId,
+  });
+
+  showToast(`Hidden “${book.title}” from suggestions.`, {
+    label: 'Undo',
+    onClick: async () => {
+      const entry = findLoggedEntryByTitle(book.title);
+      state.discoverResults = prevDiscover;
+      state.forYouReserve = prevReserve;
+      if (entry) {
+        await optimisticDeleteBook(entry.id);
+      } else {
+        renderDiscoverResults();
+      }
+      showToast(`Restored “${book.title}”.`);
+    },
+  });
+
+  if (state.discoverMode === 'foryou' && state.discoverResults.length === 0) {
+    loadForYouPicks({ isShowMore: true });
+  }
+}
+
 function renderDiscoverResults() {
   const container = document.getElementById('discover-results');
   if (!container || !state.dashboard) return;
@@ -796,11 +893,35 @@ function renderDiscoverResults() {
         } else if (existing.status === 'on_hold' || existing.status === 'checked_out') {
           pileBtnLabel = 'On Hold Shelf';
           pileBtnDisabled = true;
+        } else if (existing.status === 'dismissed') {
+          pileBtnLabel = '+ Restore to Pile';
+          pileBtnDisabled = false;
         } else {
           pileBtnLabel = `✓ ${formatStatusBadge(existing.status).text}`;
           pileBtnDisabled = true;
         }
       }
+
+      const thirdActionHtml = !existing
+        ? `<button
+             type="button"
+             class="btn btn-sm btn-hide-pick"
+             data-dismiss-idx="${idx}"
+             title="Hide permanently from suggested books"
+             aria-label="Hide ${esc(book.title)} permanently from suggestions"
+           >
+             ✕ Hide
+           </button>`
+        : `<button
+             type="button"
+             class="btn btn-ghost btn-sm"
+             data-open-book="1"
+             data-bib-id="${esc(book.bibId || '')}"
+             data-book-title="${esc(book.title)}"
+             data-book-author="${esc(book.author || '')}"
+           >
+             Details →
+           </button>`;
 
       return `
         <article class="book-card">
@@ -847,16 +968,7 @@ function renderDiscoverResults() {
             <button type="button" class="btn btn-secondary btn-sm" data-reserve-idx="${idx}">
               Place Hold
             </button>
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              data-open-book="1"
-              data-bib-id="${esc(book.bibId || '')}"
-              data-book-title="${esc(book.title)}"
-              data-book-author="${esc(book.author || '')}"
-            >
-              Details →
-            </button>
+            ${thirdActionHtml}
           </div>
         </article>
       `;
@@ -892,11 +1004,17 @@ function renderDiscoverResults() {
     });
   });
 
+  container.querySelectorAll('[data-dismiss-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      dismissSuggestedBookAt(Number(btn.dataset.dismissIdx));
+    });
+  });
+
   container.querySelectorAll('[data-reserve-idx]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const book = state.discoverResults[Number(btn.dataset.reserveIdx)];
       if (!book) return;
-      const cardId = document.getElementById('reserve-card-select')?.value || '';
+      const cardId = getActiveCardId();
       btn.disabled = true;
       btn.textContent = 'Placing Hold…';
       try {
@@ -1959,10 +2077,20 @@ function renderMilestonesView(d) {
     )
     .join('');
 
-  // History list: finished + didnt_read books
-  const milestoneStatuses = new Set(['loved', 'liked', 'skip', 'didnt_read', 'read']);
+  const hiddenChip = document.getElementById('chip-milestone-hidden');
+  const dismissedItems = log.filter((b) => b.status === 'dismissed');
+  if (hiddenChip) {
+    hiddenChip.textContent =
+      dismissedItems.length > 0 ? `Hidden ✕ (${dismissedItems.length})` : 'Hidden ✕';
+    hiddenChip.classList.toggle('hidden', dismissedItems.length === 0 && state.milestoneFilter !== 'dismissed');
+  }
+
+  // History list: finished + didnt_read books (plus dismissed ONLY when viewing Hidden ✕ filter)
+  const milestoneStatuses = new Set(['loved', 'liked', 'skip', 'didnt_read', 'read', 'dismissed']);
   const allHistory = log.filter((b) => milestoneStatuses.has(b.status));
   const filteredHistory = allHistory.filter((entry) => {
+    if (state.milestoneFilter === 'dismissed') return entry.status === 'dismissed';
+    if (entry.status === 'dismissed') return false;
     if (state.milestoneFilter === 'parents') return isParentReader(entry.reader);
     if (state.milestoneFilter === 'finished') {
       return entry.status !== 'didnt_read' && !isParentReader(entry.reader);
@@ -1982,7 +2110,11 @@ function renderMilestonesView(d) {
     booksList.innerHTML = `
       <div class="empty-state">
         <h3>No books in this filter yet</h3>
-        <p>Rate books on your Hold Shelf after reading (or use “+ Log a Book We Already Read” above) to build your Milestones!</p>
+        <p>${
+          state.milestoneFilter === 'dismissed'
+            ? 'No hidden suggestions right now.'
+            : 'Rate books on your Hold Shelf after reading (or use “+ Log a Book We Already Read” above) to build your Milestones!'
+        }</p>
       </div>
     `;
     return;
@@ -2032,15 +2164,16 @@ function renderMilestonesView(d) {
               <option value="liked" ${entry.status === 'liked' || entry.status === 'read' ? 'selected' : ''}>👍 Liked</option>
               <option value="skip" ${entry.status === 'skip' ? 'selected' : ''}>👎 Disliked</option>
               <option value="didnt_read" ${entry.status === 'didnt_read' ? 'selected' : ''}>⏭️ Didn’t Read</option>
+              ${entry.status === 'dismissed' ? `<option value="dismissed" selected>✕ Hidden Suggestion</option>` : ''}
               <option value="to_borrow">↩ Move to Book Pile</option>
             </select>
             <button
               type="button"
               class="btn btn-danger-ghost btn-sm"
               data-milestone-remove="${esc(entry.id)}"
-              title="Delete entry"
+              title="${entry.status === 'dismissed' ? 'Un-hide book' : 'Delete entry'}"
             >
-              ✕
+              ${entry.status === 'dismissed' ? 'Un-hide' : '✕'}
             </button>
           </div>
         </article>
@@ -2195,7 +2328,7 @@ function renderBookExplorerBody() {
               ${
                 existing
                   ? `<button type="button" class="btn btn-danger-ghost btn-sm" id="btn-detail-remove">Remove</button>`
-                  : ''
+                  : `<button type="button" class="btn btn-sm btn-hide-pick" id="btn-detail-dismiss" title="Hide permanently from suggested books">✕ Hide</button>`
               }
             </div>
             <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border-warm);">
@@ -2317,7 +2450,7 @@ function renderBookExplorerBody() {
     btn.disabled = true;
     btn.textContent = 'Placing Hold…';
     try {
-      const cardId = document.getElementById('reserve-card-select')?.value || '';
+      const cardId = getActiveCardId();
       const res = await api('/api/holds/place', {
         method: 'POST',
         body: {
@@ -2338,6 +2471,28 @@ function renderBookExplorerBody() {
       btn.textContent = 'Place Hold';
       showToast(err.message, err.fallbackUrl ? { url: err.fallbackUrl, label: 'Open library catalog' } : null);
     }
+  });
+
+  document.getElementById('btn-detail-dismiss')?.addEventListener('click', () => {
+    const idxInDiscover = state.discoverResults.findIndex(
+      (b) => normalizeTitleLocal(b.title) === normalizeTitleLocal(book.title)
+    );
+    if (idxInDiscover >= 0) {
+      dismissSuggestedBookAt(idxInDiscover);
+    } else {
+      optimisticAddBook({
+        title: book.title,
+        author: book.author,
+        status: 'dismissed',
+        source: 'Hidden Suggestion',
+        theme: book.format === 'Graphic Novel' ? 'Early Graphic Novels' : 'Picture Book',
+        coverUrl: book.coverUrl,
+        catalogUrl: book.catalogUrl,
+        bibId: book.bibId,
+      });
+      showToast(`Hidden “${book.title}” from suggestions.`);
+    }
+    closeBookExplorer();
   });
 
   body.querySelectorAll('[data-detail-rate]').forEach((btn) => {
@@ -2557,7 +2712,7 @@ async function triggerBatchReserve() {
     btn.textContent = `Placing ${ids.length}…`;
   }
   try {
-    const cardId = document.getElementById('reserve-card-select')?.value || '';
+    const cardId = getActiveCardId();
     const res = await api('/api/holds/place-batch', { method: 'POST', body: { logIds: ids, cardId } });
     state.selectedPileIds.clear();
     await loadDashboard();
@@ -2784,7 +2939,7 @@ function wireEvents() {
   document.getElementById('btn-shuffle-picks')?.addEventListener('click', () => {
     if (state.discoverMode === 'foryou') {
       state.forYouOffset += 1;
-      loadForYouPicks();
+      loadForYouPicks({ isShowMore: true });
     } else if (state.discoverMode === 'newfinds') {
       state.newFindsPage = (state.newFindsPage % 5) + 1;
       loadNewFinds(state.newFindsPage);

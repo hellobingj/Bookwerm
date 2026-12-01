@@ -21,7 +21,7 @@
       href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/styles.css?v=8" />
+    <link rel="stylesheet" href="/styles.css?v=9" />
   </head>
   <body>
     <!-- Family Passcode Gate -->
@@ -115,12 +115,6 @@
                 Find great stories at San Mateo Main Library—save favorites to your Book Pile or place a hold right away.
               </p>
             </div>
-            <div class="hero-actions">
-              <div class="inline-card-picker">
-                <label for="reserve-card-select">Card</label>
-                <select id="reserve-card-select"></select>
-              </div>
-            </div>
           </div>
 
           <div class="discover-panel">
@@ -153,8 +147,8 @@
 
             <div id="panel-foryou" class="mode-panel">
               <p id="foryou-subtitle" class="aisle-subtitle">
-                6 unread books matched to Liam’s ❤️ favorites using children’s librarian lists—tap
-                <strong>+ Book Pile</strong> to save any book you like!
+                6 unread books matched to Liam’s ❤️ favorites, decade bestsellers &amp; librarian lists—tap
+                <strong>+ Book Pile</strong> to save, or <strong>✕ Hide</strong> to permanently skip a suggestion!
               </p>
             </div>
 
@@ -552,6 +546,9 @@
                 <button type="button" class="chip" data-milestone-filter="skip">Disliked 👎</button>
                 <button type="button" class="chip" data-milestone-filter="didnt_read">Didn’t Read ⏭️</button>
                 <button type="button" class="chip" data-milestone-filter="parents">Grown-Ups</button>
+                <button type="button" class="chip hidden" data-milestone-filter="dismissed" id="chip-milestone-hidden">
+                  Hidden ✕
+                </button>
               </div>
             </div>
 
@@ -768,6 +765,6 @@
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=8"></script>
+    <script type="module" src="/app.js?v=9"></script>
   </body>
 </html>

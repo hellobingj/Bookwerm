@@ -1,6 +1,6 @@
 {
   "name": "bookwerm",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Mobile-first PWA for curated children's book discovery, real-time public library shelf checks, and 1-click batch holds via BiblioCommons and Google Sheets",
   "type": "module",
   "main": "server/index.js",

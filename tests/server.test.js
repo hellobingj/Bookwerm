@@ -16,7 +16,8 @@ import { BiblioCommonsClient } from '../server/bibliocommons.js';
 import { extractFranchiseStem, isQualityKidFictionCandidate } from '../server/discoveryEngine.js';
 import { isValidCoverImage } from '../server/covers.js';
 import { resetRateLimitsForTests } from '../server/security.js';
-import { normalizeStatus } from '../server/sheets.js';
+import { formatStatusForSheet, normalizeBookTitle, normalizeStatus } from '../server/sheets.js';
+import { KIDS_DECADE_CANON, buildChildTasteProfile } from '../server/kidsCanon.js';
 
 function startTestServer() {
   const app = createApp();
@@ -524,3 +525,91 @@ test('5-Tab Lifecycle: Hold pickup -> Checked Out -> Loved/Liked/Disliked/Didnt-
     await srv.close();
   }
 });
+
+test('V2.3 Discover Engine: 100+ non-repeating Picked for Liam pool, permanent ✕ Hide dismissal, and Discover header cleanup', async () => {
+  delete process.env.APP_PASSCODE;
+  resetStoreForTests();
+  const srv = await startTestServer();
+
+  try {
+    // 1. Verify Discover HTML no longer renders #reserve-card-select (card management stays in Card tab)
+    const indexHtml = await (await fetch(`${srv.baseUrl}/`)).text();
+    assert.equal(indexHtml.includes('id="reserve-card-select"'), false);
+
+    // 2. Kids Canon & dynamic Child Taste Profile sanity checks
+    assert.ok(KIDS_DECADE_CANON.length >= 100);
+    const { weights } = buildChildTasteProfile([
+      { title: 'Dragons Love Tacos', status: 'loved' },
+      { title: 'Dog Man', status: 'liked' },
+    ]);
+    assert.ok(weights.get('dragon_warrior_monster') > 2.0);
+    assert.ok(weights.get('early_graphic_novel') > 2.0);
+
+    // 3. Dismissed status round-trips cleanly in Google Sheets serialization
+    assert.equal(formatStatusForSheet('dismissed'), 'Hidden ✕');
+    assert.equal(normalizeStatus('Hidden ✕'), 'dismissed');
+    assert.equal(normalizeStatus('Not Interested'), 'dismissed');
+
+    // 4. Picked for Liam delivers >= 60 candidates and 5 consecutive pages (30 books) with ZERO repeats!
+    const seenAcrossPages = new Set();
+    let firstPagePick = null;
+
+    for (let page = 0; page < 5; page += 1) {
+      const excludeParam = [...seenAcrossPages].join('|');
+      const res = await fetch(
+        `${srv.baseUrl}/api/catalog/for-you?mainOnly=true&offset=${page}&exclude=${encodeURIComponent(excludeParam)}`
+      );
+      assert.equal(res.status, 200);
+      const payload = await res.json();
+      if (page === 0) {
+        assert.ok(
+          payload.totalCandidates >= 60,
+          `Expected >= 60 candidates, got ${payload.totalCandidates}`
+        );
+        firstPagePick = payload.results[0];
+      }
+      assert.equal(payload.results.length, 6, `Page ${page + 1} should return 6 books`);
+      for (const b of payload.results) {
+        const norm = normalizeBookTitle(b.title);
+        assert.equal(
+          seenAcrossPages.has(norm),
+          false,
+          `Duplicate book "${b.title}" appeared on page ${page + 1}`
+        );
+        seenAcrossPages.add(norm);
+      }
+    }
+    assert.equal(seenAcrossPages.size, 30);
+
+    // 5. Permanently hiding (dismissing) a suggested book excludes it from Picked for Liam
+    //    WITHOUT inflating Book Pile (`pileCount`) or Milestones (`finishedCount`)!
+    const dashBefore = await (await fetch(`${srv.baseUrl}/api/dashboard`)).json();
+    const dismissRes = await fetch(`${srv.baseUrl}/api/log`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: firstPagePick.title,
+        author: firstPagePick.author,
+        status: 'dismissed',
+        source: 'Hidden Suggestion',
+      }),
+    });
+    assert.equal(dismissRes.status, 201);
+
+    const dashAfter = await (await fetch(`${srv.baseUrl}/api/dashboard`)).json();
+    assert.equal(dashAfter.summary.pileCount, dashBefore.summary.pileCount);
+    assert.equal(dashAfter.summary.finishedCount, dashBefore.summary.finishedCount);
+    assert.equal(dashAfter.summary.dismissedCount, 1);
+
+    const refreshedForYou = await (await fetch(`${srv.baseUrl}/api/catalog/for-you?mainOnly=true&offset=0`)).json();
+    assert.equal(
+      refreshedForYou.results.some((b) => normalizeBookTitle(b.title) === normalizeBookTitle(firstPagePick.title)),
+      false,
+      'Dismissed book must never reappear in Picked for Liam'
+    );
+  } finally {
+    resetStoreForTests();
+    await srv.close();
+  }
+});
+

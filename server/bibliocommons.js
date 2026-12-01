@@ -332,13 +332,17 @@ async function queryBiblioGateway(paramsObj, { onShelfAtMain = false, physicalOn
   };
 }
 
-function decorateAndFilterLogStatus(results, { logMap = new Map(), hideRead = false } = {}) {
+function decorateAndFilterLogStatus(results, { logMap = new Map(), hideRead = false, alwaysHideDismissed = true } = {}) {
   const enriched = [];
   let hiddenReadCount = 0;
 
   for (const book of results) {
     const loggedStatus = logMap.get(normalizeBookTitle(book.title)) || null;
-    const isAlreadyRead = ['loved', 'liked', 'read', 'skip'].includes(loggedStatus);
+    if (alwaysHideDismissed && loggedStatus === 'dismissed') {
+      hiddenReadCount += 1;
+      continue;
+    }
+    const isAlreadyRead = ['loved', 'liked', 'read', 'skip', 'didnt_read'].includes(loggedStatus);
     if (hideRead && isAlreadyRead) {
       hiddenReadCount += 1;
       continue;
@@ -673,7 +677,11 @@ export async function searchCatalog({
       physicalOnly: format === 'physical' || format === 'book' || format === 'graphic_novel' || format === 'audiobook',
     });
 
-    const filtered = decorateAndFilterLogStatus(results, { logMap, hideRead });
+    const filtered = decorateAndFilterLogStatus(results, {
+      logMap,
+      hideRead,
+      alwaysHideDismissed: false,
+    });
 
     if (filtered.results.length > 0) {
       return {

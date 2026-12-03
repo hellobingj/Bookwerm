@@ -8,7 +8,7 @@ const state = {
   activeView: 'discover',
   discoverMode: 'foryou',
   activeAisle: 'funny_aloud',
-  activeFeed: 'nyt_best',
+  activeFeed: 'timeless_classics',
   aislePage: 1,
   newFindsPage: 1,
   forYouOffset: 0,
@@ -513,12 +513,12 @@ function applyChildPersonalization(childName) {
 
   const fySub = document.getElementById('foryou-subtitle');
   if (fySub) {
-    fySub.innerHTML = `6 unread books matched to <strong>${esc(childName)}</strong>’s ❤️ favorites, decade bestsellers &amp; librarian lists—tap <strong>+ Book Pile</strong> to save, or <strong>✕ Hide</strong> to permanently skip a suggestion!`;
+    fySub.innerHTML = `6 unread books matched to <strong>${esc(childName)}</strong>’s ❤️ favorites across timeless classics, NYT/Amazon/B&amp;N bestsellers &amp; librarian lists—tap <strong>+ Book Pile</strong> to save, or <strong>✕ Hide</strong> to skip!`;
   }
 
   const discHero = document.getElementById('discover-hero-subtitle');
   if (discHero) {
-    discHero.textContent = `Browse picks for ${childName}, award winners & new library arrivals—save to your Book Pile or place a hold in 1 tap.`;
+    discHero.textContent = `Browse picks for ${childName}, timeless classics, NYT/Amazon/B&N bestsellers & new library arrivals.`;
   }
 
   const badgesTitle = document.getElementById('badges-section-title');

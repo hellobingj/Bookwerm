@@ -25,6 +25,23 @@ function setCached(key, value, ttlMs = DEFAULT_TTL_MS) {
   return value;
 }
 
+const inflightPromises = new Map();
+
+async function withSingleFlight(key, computeFn) {
+  const cached = getCached(key);
+  if (cached) return cached;
+  if (inflightPromises.has(key)) return inflightPromises.get(key);
+  const promise = (async () => {
+    try {
+      return await computeFn();
+    } finally {
+      inflightPromises.delete(key);
+    }
+  })();
+  inflightPromises.set(key, promise);
+  return promise;
+}
+
 async function fetchWithTimeout(url, options = {}, timeoutMs = 5200) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -296,7 +313,10 @@ export async function fetchBatchMainAvailability(bibIds = []) {
 /**
  * Queries San Mateo BiblioCommons search gateway and attaches exact 7S Main Library availability.
  */
-export async function searchSmplWithMainStatus(paramsObj, { mainOnly = false, physicalOnly = true } = {}) {
+export async function searchSmplWithMainStatus(
+  paramsObj,
+  { mainOnly = false, physicalOnly = true, skipBatchMainCheck = false } = {}
+) {
   const params = new URLSearchParams(paramsObj);
   if (mainOnly) {
     params.set('f_STATUS', MAIN_BRANCH.statusFilterValue);
@@ -378,7 +398,7 @@ export async function searchSmplWithMainStatus(paramsObj, { mainOnly = false, ph
   const items = [...byKey.values()];
 
   // If mainOnly was false, batch-check which of these S76C items ARE on shelf at Main (7S) right now!
-  if (!mainOnly && items.length > 0) {
+  if (!mainOnly && !skipBatchMainCheck && items.length > 0) {
     const availMap = await fetchBatchMainAvailability(items.map((i) => i.bibId));
     for (const item of items) {
       const live = availMap.get(item.bibId);
@@ -666,24 +686,34 @@ const BN_CURATED_PICKS = [
 
 export const AWARD_FEEDS = [
   {
+    id: 'timeless_classics',
+    label: 'All-Time Classics',
+    subtitle: 'Timeless classics that never age (1930s–2000s): The Little Prince, Corduroy, Goodnight Moon, Frog & Toad, Dr. Seuss & NYPL Top 100',
+  },
+  {
     id: 'nyt_best',
-    label: 'NYT Best Kids',
-    subtitle: 'New York Times / NYPL Best Illustrated & Bestselling Picture Books (2025–2026) at San Mateo Main',
+    label: 'NYT Bestsellers',
+    subtitle: 'All-time & multi-year New York Times #1 Picture Book Bestsellers + NYT Best Illustrated across the decades',
+  },
+  {
+    id: 'amazon_best',
+    label: 'Amazon Top Kids',
+    subtitle: 'Amazon All-Time Most Popular & Annual Best Children’s Books of the Year carried by San Mateo Library',
   },
   {
     id: 'bn_best',
     label: 'Barnes & Noble Best',
-    subtitle: 'Barnes & Noble Picture Book Award Winners, Finalists & Storytime Favorites at San Mateo Main',
+    subtitle: 'Barnes & Noble Annual Best Picture Books, Award Winners & Storytime Hall of Fame across the years',
   },
   {
     id: 'caldecott',
-    label: 'Caldecott Winners',
-    subtitle: 'ALA Caldecott Medal & Honor Winners (2020–2026) physically carried by San Mateo Library',
+    label: 'Caldecott Hall of Fame',
+    subtitle: 'Classic & modern ALA Caldecott Medal & Honor Winners (1939–2026) physically carried by San Mateo Library',
   },
   {
     id: 'best_2026',
     label: 'Best of 2025–2026',
-    subtitle: 'School Library Journal & Publishers Weekly Best Picture Books of the Year',
+    subtitle: 'School Library Journal, Publishers Weekly & Kirkus Best Picture Books',
   },
 ];
 
@@ -718,10 +748,11 @@ async function resolveCuratedListLive(seedArray, cacheKey) {
 }
 
 /**
- * Live Award & Best-Of Feeds (NYT, B&N, Caldecott, Best of 2025-2026) mapped to San Mateo Main (7S).
+ * Live Multi-Decade & Annual Best-Of Feeds (All-Time Classics, NYT Bestsellers, Amazon Top Kids,
+ * Barnes & Noble Annual Best, Caldecott Hall of Fame & Best of 2025–2026) mapped to San Mateo Main (7S).
  */
 export async function getAwardFeed({
-  feedId = 'nyt_best',
+  feedId = 'timeless_classics',
   mainOnly = false,
   hideRead = true,
   logMap = new Map(),
@@ -729,17 +760,67 @@ export async function getAwardFeed({
   const feed = AWARD_FEEDS.find((f) => f.id === feedId) || AWARD_FEEDS[0];
   let rawItems = [];
 
-  if (feed.id === 'nyt_best') {
-    const [nyt2026, nyt2025] = await Promise.all([
-      fetchBiblioListMappedToSmpl('3163121597', { reasonBadge: 'NYT Best Illustrated 2026', maxItems: 15 }),
-      fetchBiblioListMappedToSmpl('2887876497', { reasonBadge: 'NYT Best Illustrated 2025', maxItems: 15 }),
+  if (feed.id === 'timeless_classics') {
+    const [canonAll, classicBiblioList] = await Promise.all([
+      resolveKidsCanonBatchLive().catch(() => []),
+      fetchBiblioListMappedToSmpl('3104613127', { reasonBadge: 'All-Time Children’s Classic', maxItems: 45 }).catch(
+        () => []
+      ),
     ]);
-    rawItems = [...nyt2026, ...nyt2025];
+    const canonClassics = canonAll
+      .filter((b) => b.canonMeta?.era === 'timeless_classic' || b.canonMeta?.era === 'perennial_bestseller')
+      .map((b) => ({
+        ...b,
+        matchReason: b.canonMeta?.accolade || 'Timeless Children’s Classic',
+      }));
+    rawItems = [...canonClassics, ...classicBiblioList];
+  } else if (feed.id === 'nyt_best') {
+    const [canonAll, nyt2026, nyt2025] = await Promise.all([
+      resolveKidsCanonBatchLive().catch(() => []),
+      fetchBiblioListMappedToSmpl('3163121597', { reasonBadge: 'NYT Best Illustrated 2026', maxItems: 18 }).catch(
+        () => []
+      ),
+      fetchBiblioListMappedToSmpl('2887876497', { reasonBadge: 'NYT Best Illustrated 2025', maxItems: 18 }).catch(
+        () => []
+      ),
+    ]);
+    const nytPerennials = canonAll
+      .filter((b) => /NYT/i.test(b.canonMeta?.accolade || '') && !b.canonMeta?.isSequel)
+      .map((b) => ({
+        ...b,
+        matchReason: b.canonMeta?.accolade || 'NYT Perennial Bestseller',
+      }));
+    rawItems = [...nytPerennials, ...nyt2026, ...nyt2025];
+  } else if (feed.id === 'amazon_best') {
+    const canonAll = await resolveKidsCanonBatchLive().catch(() => []);
+    rawItems = canonAll
+      .filter(
+        (b) =>
+          /Amazon|All-Time|Copies Sold|Multi-Year|Multi-Decade/i.test(b.canonMeta?.accolade || '') &&
+          !b.canonMeta?.isSequel
+      )
+      .map((b) => ({
+        ...b,
+        matchReason: b.canonMeta?.accolade || 'Amazon Perennial Kids Favorite',
+      }));
   } else if (feed.id === 'bn_best') {
-    rawItems = await resolveCuratedListLive(BN_CURATED_PICKS, 'feed:bn_best_live');
+    const [bnRecent, canonAll] = await Promise.all([
+      resolveCuratedListLive(BN_CURATED_PICKS, 'feed:bn_best_live').catch(() => []),
+      resolveKidsCanonBatchLive().catch(() => []),
+    ]);
+    const bnCanon = canonAll
+      .filter((b) => /B&N|Storytime|Read-Aloud|Indie/i.test(b.canonMeta?.accolade || '') && !b.canonMeta?.isSequel)
+      .map((b) => ({
+        ...b,
+        matchReason: b.canonMeta?.accolade || 'B&N Storytime Hall of Fame',
+      }));
+    rawItems = [...bnRecent, ...bnCanon];
   } else if (feed.id === 'caldecott') {
-    const [ala2026, caldSearch] = await Promise.all([
-      fetchBiblioListMappedToSmpl('2943973947', { reasonBadge: '2026 ALA Caldecott / Award Winner', maxItems: 24 }),
+    const [canonAll, ala2026, caldSearch] = await Promise.all([
+      resolveKidsCanonBatchLive().catch(() => []),
+      fetchBiblioListMappedToSmpl('2943973947', { reasonBadge: 'ALA Caldecott / Award Winner', maxItems: 24 }).catch(
+        () => []
+      ),
       searchSmplWithMainStatus(
         {
           query: 'Caldecott Medal picture book',
@@ -749,21 +830,28 @@ export async function getAwardFeed({
           f_FICTION_TYPE: 'FICTION',
           f_PRIMARY_LANGUAGE: 'eng',
           f_UGC_RATING: 'FOUR_PLUS_STARS',
-          limit: '18',
+          limit: '20',
         },
         { mainOnly: false, physicalOnly: true }
       )
         .then((r) => r.results.map((b) => ({ ...b, isCuratedAward: true, matchReason: 'Caldecott Classic' })))
         .catch(() => []),
     ]);
-    rawItems = [...ala2026, ...caldSearch];
+    const caldCanon = canonAll
+      .filter((b) => /Caldecott/i.test(b.canonMeta?.accolade || ''))
+      .map((b) => ({ ...b, matchReason: b.canonMeta?.accolade || 'Caldecott Winner' }));
+    rawItems = [...caldCanon, ...ala2026, ...caldSearch];
   } else {
-    const [slj2026, pw2026, best2025] = await Promise.all([
-      fetchBiblioListMappedToSmpl('3169135607', { reasonBadge: 'SLJ Best Picture Book 2026', maxItems: 18 }),
-      fetchBiblioListMappedToSmpl('3147335647', { reasonBadge: 'Publishers Weekly Best 2026', maxItems: 15 }),
-      fetchBiblioListMappedToSmpl('2887599597', { reasonBadge: 'Best Picture Books 2025', maxItems: 15 }),
+    const [slj2026, pw2026, kirkusCentury] = await Promise.all([
+      fetchBiblioListMappedToSmpl('3169135607', { reasonBadge: 'SLJ Best Picture Book', maxItems: 18 }).catch(() => []),
+      fetchBiblioListMappedToSmpl('3147335647', { reasonBadge: 'Publishers Weekly Best', maxItems: 15 }).catch(
+        () => []
+      ),
+      fetchBiblioListMappedToSmpl('3063087707', { reasonBadge: 'Kirkus Best of the Century', maxItems: 24 }).catch(
+        () => []
+      ),
     ]);
-    rawItems = [...slj2026, ...pw2026, ...best2025];
+    rawItems = [...slj2026, ...pw2026, ...kirkusCentury];
   }
 
   const seen = new Set();
@@ -773,6 +861,7 @@ export async function getAwardFeed({
   for (const item of rawItems) {
     const norm = normalizeBookTitle(item.title);
     if (!norm || seen.has(norm)) continue;
+    if (!isQualityKidFictionCandidate(item, { allowGraphicNovel: true })) continue;
     seen.add(norm);
 
     const loggedStatus = logMap.get(norm) || null;
@@ -789,10 +878,11 @@ export async function getAwardFeed({
     filtered.push({ ...item, loggedStatus });
   }
 
-  // Sort: On shelf at Main first, then Available at sister branches, then Waitlist
+  // Sort: On shelf at Main first, then Available at sister branches, then by reader rating volume
   filtered.sort((a, b) => {
     const rank = (x) => (x.onShelfAtMain ? 0 : x.status === 'AVAILABLE' ? 1 : 2);
-    return rank(a) - rank(b);
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
+    return (b.ratingCount || 0) - (a.ratingCount || 0);
   });
 
   return {
@@ -802,140 +892,158 @@ export async function getAwardFeed({
     hideRead,
     hiddenReadCount,
     sourceLabel: `${feed.label} · ${filtered.filter((x) => x.onShelfAtMain).length} on shelf at Main now`,
-    results: filtered.slice(0, 24),
+    results: filtered.slice(0, 36),
   };
 }
 
 /**
- * Batch-resolves our 115+ book Decade Bestseller & Beloved Series Canon (`KIDS_DECADE_CANON`)
- * against San Mateo Public Library (`S76C...` + live `7S` Main Library shelf status) using
- * fast parallel Boolean `title:("...")` queries (cached 30 min).
- * Gracefully falls back to ISBN-backed canon records if running offline in unit tests.
+ * Batch-resolves our 230+ book All-Time Classics, Multi-Decade Perennial Bestsellers & Beloved Series Canon
+ * (`KIDS_DECADE_CANON`, spanning 1930s–2026) against San Mateo Public Library (`S76C...` + live `7S` Main shelf status)
+ * using fast single-pass Boolean `title:("...")` queries + one consolidated batch availability pass (cached 30 min).
  */
 async function resolveKidsCanonBatchLive() {
-  const cacheKey = 'canon:kids_decade_smpl_v2';
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
+  const cacheKey = 'canon:kids_alltime_smpl_v4';
+  return withSingleFlight(cacheKey, async () => {
+    const CHUNK_SIZE = 7;
+    const chunks = [];
+    const pictureCanon = KIDS_DECADE_CANON.filter((c) => c.format !== 'Graphic Novel');
+    const graphicCanon = KIDS_DECADE_CANON.filter((c) => c.format === 'Graphic Novel');
 
-  const chunks = [];
-  const CHUNK_SIZE = 16;
-  for (let i = 0; i < KIDS_DECADE_CANON.length; i += CHUNK_SIZE) {
-    chunks.push(KIDS_DECADE_CANON.slice(i, i + CHUNK_SIZE));
-  }
+    for (let i = 0; i < pictureCanon.length; i += CHUNK_SIZE) {
+      chunks.push({ formatCode: 'BK', items: pictureCanon.slice(i, i + CHUNK_SIZE) });
+    }
+    for (let i = 0; i < graphicCanon.length; i += CHUNK_SIZE) {
+      chunks.push({ formatCode: 'GRAPHIC_NOVEL', items: graphicCanon.slice(i, i + CHUNK_SIZE) });
+    }
 
-  const smplPool = [];
-  const concurrency = 8;
-  let chunkIdx = 0;
+    const smplPool = [];
+    const concurrency = 6;
+    let chunkIdx = 0;
 
-  async function runChunkWorker() {
-    while (chunkIdx < chunks.length) {
-      const group = chunks[chunkIdx];
-      chunkIdx += 1;
-      const clauses = group.map((c) => {
-        const noParen = c.title.replace(/\s*\([^)]*\)/g, '').replace(/"/g, '').trim();
-        const parts = noParen.split(':').map((s) => s.trim()).filter(Boolean);
-        const phrase = /^pete the cat$/i.test(parts[0] || '') && parts[1] ? parts[1] : parts[0] || noParen;
-        return `title:("${phrase}")`;
-      });
-      try {
-        const { results } = await searchSmplWithMainStatus(
-          {
-            query: clauses.join(' OR '),
-            searchType: 'bl',
-            f_AUDIENCE: 'juvenile',
-            f_PRIMARY_LANGUAGE: 'eng',
-            limit: '25',
-          },
-          { mainOnly: false, physicalOnly: true }
-        );
-        smplPool.push(...results);
-      } catch {
-        // Ignore transient chunk error
+    async function runChunkWorker() {
+      while (chunkIdx < chunks.length) {
+        const { formatCode, items: group } = chunks[chunkIdx];
+        chunkIdx += 1;
+        const clauses = group.map((c) => {
+          const noParen = c.title.replace(/\s*\([^)]*\)/g, '').replace(/"/g, '').trim();
+          const parts = noParen.split(':').map((s) => s.trim()).filter(Boolean);
+          const phrase = /^pete the cat$/i.test(parts[0] || '') && parts[1] ? parts[1] : parts[0] || noParen;
+          return `title:("${phrase}")`;
+        });
+        try {
+          const { results } = await searchSmplWithMainStatus(
+            {
+              query: clauses.join(' OR '),
+              searchType: 'bl',
+              f_FORMAT: formatCode,
+              f_AUDIENCE: 'juvenile',
+              f_PRIMARY_LANGUAGE: 'eng',
+              limit: '25',
+            },
+            { mainOnly: false, physicalOnly: true, skipBatchMainCheck: true }
+          );
+          smplPool.push(...results);
+        } catch {
+          // Ignore transient chunk error
+        }
       }
     }
-  }
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, chunks.length) }, () => runChunkWorker()));
+    await Promise.all(Array.from({ length: Math.min(concurrency, chunks.length) }, () => runChunkWorker()));
 
-  // Offline / sandboxed fallback (e.g. unit tests without external network)
-  if (smplPool.length === 0) {
-    const offlineCanon = KIDS_DECADE_CANON.map((c, i) => ({
-      bibId: `CANON_${i + 1}`,
-      title: c.title,
-      subtitle: '',
-      author: c.author,
-      year: '',
-      format: c.format || 'Picture Book',
-      formatCode: c.format === 'Graphic Novel' ? 'GRAPHIC_NOVEL' : 'BK',
-      callNumber: c.format === 'Graphic Novel' ? 'J GN' : 'JP',
-      audience: 'juvenile',
-      rating: 4.5,
-      ratingCount: 85,
-      isbns: c.isbn ? [c.isbn] : [],
-      coverUrl: coverFromIsbnOrFallback(c.isbn ? [c.isbn] : []),
-      status: 'AVAILABLE',
-      availableCopies: 2,
-      totalCopies: 5,
-      holdsCount: 0,
-      onShelfAtMain: true,
-      subjects: ['Juvenile fiction', 'Picture books'],
-      genres: ['Picture books'],
-      series: c.series || '',
-      description: '',
-      catalogUrl: buildRecordUrl('', `${c.title} ${c.author}`),
-      canDirectHold: true,
-      isCuratedAward: true,
-      canonMeta: c,
-    }));
-    return setCached(cacheKey, offlineCanon, 5 * 60 * 1000);
-  }
+    // Offline / sandboxed fallback (e.g. unit tests without external network)
+    if (smplPool.length === 0) {
+      const offlineCanon = KIDS_DECADE_CANON.map((c, i) => ({
+        bibId: `CANON_${i + 1}`,
+        title: c.title,
+        subtitle: '',
+        author: c.author,
+        year: '',
+        format: c.format || 'Picture Book',
+        formatCode: c.format === 'Graphic Novel' ? 'GRAPHIC_NOVEL' : 'BK',
+        callNumber: c.format === 'Graphic Novel' ? 'J GN' : 'JP',
+        audience: 'juvenile',
+        rating: 4.5,
+        ratingCount: 85,
+        isbns: c.isbn ? [c.isbn] : [],
+        coverUrl: coverFromIsbnOrFallback(c.isbn ? [c.isbn] : []),
+        status: 'AVAILABLE',
+        availableCopies: 2,
+        totalCopies: 5,
+        holdsCount: 0,
+        onShelfAtMain: true,
+        subjects: ['Juvenile fiction', 'Picture books'],
+        genres: ['Picture books'],
+        series: c.series || '',
+        description: '',
+        catalogUrl: buildRecordUrl('', `${c.title} ${c.author}`),
+        canDirectHold: true,
+        isCuratedAward: true,
+        canonMeta: c,
+      }));
+      return setCached(cacheKey, offlineCanon, 5 * 60 * 1000);
+    }
 
-  const matched = [];
-  for (const canon of KIDS_DECADE_CANON) {
-    const targetNorm = normalizeBookTitle(canon.title);
-    const shortNorm = normalizeBookTitle(
-      canon.title.replace(/\s*\([^)]*\)/g, '').split(':').pop() || canon.title
-    );
-    const prefixNorm = normalizeBookTitle(canon.title.split(':')[0] || canon.title);
-    const authorLast = (canon.author || '').split(' ').pop()?.toLowerCase() || '';
-
-    const candidates = smplPool.filter((r) => {
-      const rNorm = normalizeBookTitle(r.title);
-      const rAuthor = (r.author || '').toLowerCase();
-      const authorOk = !authorLast || rAuthor.includes(authorLast);
-      if (rNorm === targetNorm) return true;
-      if (!authorOk) return false;
-      return (
-        (shortNorm.length >= 8 && (rNorm === shortNorm || rNorm.includes(shortNorm))) ||
-        (prefixNorm.length >= 8 && (rNorm === prefixNorm || rNorm.startsWith(prefixNorm)))
+    const matched = [];
+    for (const canon of KIDS_DECADE_CANON) {
+      const targetNorm = normalizeBookTitle(canon.title);
+      const shortNorm = normalizeBookTitle(
+        canon.title.replace(/\s*\([^)]*\)/g, '').split(':').pop() || canon.title
       );
-    });
+      const prefixNorm = normalizeBookTitle(canon.title.split(':')[0] || canon.title);
+      const authorLast = (canon.author || '').split(' ').pop()?.toLowerCase() || '';
 
-    if (candidates.length === 0) continue;
+      const candidates = smplPool.filter((r) => {
+        const rNorm = normalizeBookTitle(r.title);
+        const rAuthor = (r.author || '').toLowerCase();
+        const authorOk = !authorLast || rAuthor.includes(authorLast);
+        if (rNorm === targetNorm) return true;
+        if (!authorOk) return false;
+        return (
+          (shortNorm.length >= 7 && (rNorm === shortNorm || rNorm.includes(shortNorm))) ||
+          (prefixNorm.length >= 7 && (rNorm === prefixNorm || rNorm.startsWith(prefixNorm)))
+        );
+      });
 
-    // Pick flagship edition (onShelfAtMain + highest community ratingCount + JP/J GN over BOOK_CD)
-    candidates.sort((a, b) => {
-      const fmtScore = (x) => (x.formatCode === 'BOOK_CD' || x.formatCode === 'AB' ? -25 : 0);
-      const shelfScore = (x) => (x.onShelfAtMain ? 12 : x.status === 'AVAILABLE' ? 5 : 0);
-      const popScore = (x) => Math.log10((x.ratingCount || 0) + 1) * 10;
-      return fmtScore(b) + shelfScore(b) + popScore(b) - (fmtScore(a) + shelfScore(a) + popScore(a));
-    });
+      if (candidates.length === 0) continue;
 
-    const best = candidates[0];
-    const displayTitle =
-      /^pete the cat:/i.test(canon.title) && !/pete the cat/i.test(best.title) ? canon.title : best.title;
+      // Pick flagship physical book edition (highest community ratingCount + JP/J GN over BOOK_CD)
+      candidates.sort((a, b) => {
+        const fmtScore = (x) => (x.formatCode === 'BOOK_CD' || x.formatCode === 'AB' ? -25 : 0);
+        const availScore = (x) => (x.status === 'AVAILABLE' ? 6 : 0);
+        const popScore = (x) => Math.log10((x.ratingCount || 0) + 1) * 12;
+        return fmtScore(b) + availScore(b) + popScore(b) - (fmtScore(a) + availScore(a) + popScore(a));
+      });
 
-    matched.push({
-      ...best,
-      title: displayTitle,
-      coverUrl: best.coverUrl || coverFromIsbnOrFallback(canon.isbn ? [canon.isbn] : []),
-      series: best.series || canon.series || '',
-      isCuratedAward: true,
-      canonMeta: canon,
-    });
-  }
+      const best = candidates[0];
+      const displayTitle =
+        /^pete the cat:/i.test(canon.title) && !/pete the cat/i.test(best.title) ? canon.title : best.title;
 
-  return setCached(cacheKey, matched);
+      matched.push({
+        ...best,
+        title: displayTitle,
+        coverUrl: best.coverUrl || coverFromIsbnOrFallback(canon.isbn ? [canon.isbn] : []),
+        series: best.series || canon.series || '',
+        isCuratedAward: true,
+        canonMeta: canon,
+      });
+    }
+
+    // Single consolidated live San Mateo Main (7S) availability pass across all winning canonical BibIDs!
+    const availMap = await fetchBatchMainAvailability(matched.map((m) => m.bibId));
+    for (const item of matched) {
+      const live = availMap.get(item.bibId);
+      if (live) {
+        item.onShelfAtMain = live.onShelfAtMain;
+        item.status = live.status;
+        item.availableCopies = live.availableCopies;
+        item.totalCopies = live.totalCopies;
+        item.holdsCount = live.holdsCount;
+      }
+    }
+
+    return setCached(cacheKey, matched);
+  });
 }
 
 /**
@@ -950,7 +1058,7 @@ async function fetchOpenLibraryTrendingNorms() {
   try {
     const res = await fetchWithTimeout(
       'https://openlibrary.org/subjects/picture_books.json?limit=48',
-      { headers: { Accept: 'application/json', 'User-Agent': 'Bookwerm/2.3' } },
+      { headers: { Accept: 'application/json', 'User-Agent': 'Bookwerm/2.4' } },
       3500
     );
     if (res.ok) {
@@ -967,8 +1075,8 @@ async function fetchOpenLibraryTrendingNorms() {
 }
 
 /**
- * Harvests & caches the raw multi-source candidate streams for a child's favorites so
- * clicking "Show 6 More" pages through 150+ books in <15ms!
+ * Harvests & caches the raw multi-decade + annual candidate streams for a child's favorites so
+ * clicking "Show 6 More" pages through 280–360+ books in <15ms!
  */
 async function harvestMultiSourceStreams(favSeeds = []) {
   const seedSig = favSeeds
@@ -976,9 +1084,11 @@ async function harvestMultiSourceStreams(favSeeds = []) {
     .filter(Boolean)
     .sort()
     .join('|');
-  const cacheKey = `foryou_streams_v3:${seedSig}`;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
+  const cacheKey = `foryou_streams_v4:${seedSig}`;
+  return withSingleFlight(cacheKey, () => computeMultiSourceStreams(favSeeds, cacheKey));
+}
+
+async function computeMultiSourceStreams(favSeeds, cacheKey) {
 
   const favAuthors = [
     ...new Map(
@@ -1005,11 +1115,14 @@ async function harvestMultiSourceStreams(favSeeds = []) {
     coOccurBatches,
     authorSiblingBatches,
     canonItems,
+    classicPictureList,
+    kirkusCenturyList,
     nyt2026,
     nyt2025,
     sljBest,
     popularBkP1,
     popularBkP2,
+    popularBkP3,
     funnyShelfP1,
     funnyShelfP2,
     popularGraphic,
@@ -1035,6 +1148,12 @@ async function harvestMultiSourceStreams(favSeeds = []) {
       )
     ),
     resolveKidsCanonBatchLive().catch(() => []),
+    fetchBiblioListMappedToSmpl('3104613127', { reasonBadge: 'All-Time Children’s Classic', maxItems: 45 }).catch(
+      () => []
+    ),
+    fetchBiblioListMappedToSmpl('3063087707', { reasonBadge: 'Kirkus Best of the Century', maxItems: 35 }).catch(
+      () => []
+    ),
     fetchBiblioListMappedToSmpl('3163121597', { reasonBadge: 'NYT Best Illustrated 2026', maxItems: 18 }).catch(() => []),
     fetchBiblioListMappedToSmpl('2887876497', { reasonBadge: 'NYT Best Illustrated', maxItems: 18 }).catch(() => []),
     fetchBiblioListMappedToSmpl('3169135607', { reasonBadge: 'SLJ Best Picture Book', maxItems: 18 }).catch(() => []),
@@ -1066,6 +1185,23 @@ async function harvestMultiSourceStreams(favSeeds = []) {
         f_UGC_RATING: 'FOUR_PLUS_STARS',
         sort: 'POPULAR',
         page: '2',
+        limit: '25',
+      },
+      { mainOnly: false, physicalOnly: true }
+    )
+      .then((r) => r.results)
+      .catch(() => []),
+    searchSmplWithMainStatus(
+      {
+        query: 'picture books stories',
+        searchType: 'smart',
+        f_FORMAT: 'BK',
+        f_AUDIENCE: 'juvenile',
+        f_FICTION_TYPE: 'FICTION',
+        f_PRIMARY_LANGUAGE: 'eng',
+        f_UGC_RATING: 'FOUR_PLUS_STARS',
+        sort: 'POPULAR',
+        page: '3',
         limit: '25',
       },
       { mainOnly: false, physicalOnly: true }
@@ -1145,8 +1281,8 @@ async function harvestMultiSourceStreams(favSeeds = []) {
     coOccurBatches,
     authorSiblingBatches,
     canonItems,
-    awardItems: [...nyt2026, ...nyt2025, ...sljBest],
-    popularShelf: [...popularBkP1, ...popularBkP2, ...adventureThemeShelf],
+    awardItems: [...classicPictureList, ...kirkusCenturyList, ...nyt2026, ...nyt2025, ...sljBest],
+    popularShelf: [...popularBkP1, ...popularBkP2, ...popularBkP3, ...adventureThemeShelf],
     funnyShelf: [...funnyShelfP1, ...funnyShelfP2],
     popularGraphic,
     olTrendingSet,
@@ -1156,13 +1292,13 @@ async function harvestMultiSourceStreams(favSeeds = []) {
 }
 
 /**
- * "Picked for Liam" — Deep 6-Source Hybrid Recommendation Engine (150–220+ Distinct Candidates, Zero Loops!):
- * 1. Cross-Network Librarian List Co-Occurrence (200+ BiblioCommons library systems) for up to 7 Loved/Liked seeds
- * 2. Favorite-Author Unread Bibliography & Sibling Series Expansion (e.g., Cat Kid Comic Club, Secret Pizza Party, Steam Train)
- * 3. Decade Bestsellers & Beloved Series Graph (`KIDS_DECADE_CANON`: 115+ Goodreads 4.2+★ / NYT / B&N / Amazon perennial hits)
- * 4. Real San Mateo Library Checkout Popularity (`sort=POPULAR`) & Bayesian 4+★ Reader Ratings
- * 5. NYT Best Illustrated, Barnes & Noble Picture Book Winners & SLJ Best of the Year
- * 6. Public Open Library Global Readership Signal
+ * "Picked for Liam" — All-Time Classics + Multi-Decade NYT/Amazon/B&N Engine (280–360+ Distinct Candidates!):
+ * 1. Cross-Network Librarian List Co-Occurrence (200+ BiblioCommons library systems) for Loved/Liked seeds
+ * 2. Favorite-Author Unread Bibliography & Sibling Series Expansion
+ * 3. All-Time Classics (1930s–1990s), Multi-Decade Perennial Mega-Sellers & Annual Amazon/NYT/B&N Best (`KIDS_DECADE_CANON`: 230+ books)
+ * 4. All-Time San Mateo Library Checkout Popularity (`sort=POPULAR` top 75) & Bayesian 4+★ Reader Ratings
+ * 5. NYPL/BiblioCommons Classic Children's Books, Kirkus Best of the Century, NYT Best Illustrated & SLJ Best
+ * 6. Public Open Library All-Time Global Readership Signal
  */
 export async function getPickedForChild({
   favorites = [],
@@ -1178,14 +1314,15 @@ export async function getPickedForChild({
   const readAuthors = new Set();
   const dislikedAuthors = new Set();
 
-  for (const entry of logEntries) {
+  for (const entry of [...favorites, ...logEntries]) {
     const norm = normalizeBookTitle(entry.title);
     if (norm) excludedTitles.add(norm);
-    if (['loved', 'liked', 'read'].includes(entry.status)) {
+    const status = entry.status || 'loved';
+    if (['loved', 'liked', 'read'].includes(status)) {
       readFranchiseStems.add(extractFranchiseStem(entry.title, entry.series));
       if (entry.author) readAuthors.add(entry.author.toLowerCase().trim());
     }
-    if (entry.status === 'skip' || entry.status === 'dismissed') {
+    if (status === 'skip' || status === 'dismissed') {
       if (entry.author) dislikedAuthors.add(entry.author.toLowerCase().trim());
     }
   }
@@ -1213,7 +1350,7 @@ export async function getPickedForChild({
 
     const existing = candidates.get(norm);
     if (existing) {
-      existing.score += scoreDelta * 0.55; // Multi-source consensus bonus without runaway double-counting
+      existing.score += scoreDelta * 0.55;
       if (book.seedFavTitle && !existing.matchedFavs.includes(book.seedFavTitle)) {
         existing.matchedFavs.push(book.seedFavTitle);
       }
@@ -1252,7 +1389,7 @@ export async function getPickedForChild({
     }
   }
 
-  // 2. Decade Bestsellers & Beloved Series Canon (scored against child's dynamic taste vector!)
+  // 2. All-Time Classics, Multi-Decade Perennial Mega-Sellers & Annual Best Canon
   for (const item of streams.canonItems) {
     const meta = item.canonMeta;
     const vibes = meta?.vibes || ['silly_humor'];
@@ -1267,7 +1404,10 @@ export async function getPickedForChild({
         bestVibe = v;
       }
     }
-    // Prefer Series Starter (#1) slightly ahead of Book #2 if family hasn't started that series yet
+    // Enduring longevity bonus for multi-decade classics & perennial #1s that have stood the test of time
+    if (meta?.era === 'timeless_classic' || meta?.era === 'perennial_bestseller') {
+      vibeScore += 6;
+    }
     const stem = extractFranchiseStem(item.title, item.series || meta?.series);
     if (meta?.isSequel && !readFranchiseStems.has(stem)) {
       vibeScore -= 10;
@@ -1277,7 +1417,7 @@ export async function getPickedForChild({
       ? meta.accolade
       : seedMatch
         ? `Match for ${seedMatch} · ${VIBE_LABELS[bestVibe] || 'Top Pick'}`
-        : VIBE_LABELS[bestVibe] || 'Decade Bestseller';
+        : VIBE_LABELS[bestVibe] || 'All-Time Favorite';
 
     upsertCandidate(item, 32 + vibeScore, badge, { canonMeta: meta });
   }
@@ -1295,12 +1435,12 @@ export async function getPickedForChild({
     }
   }
 
-  // 4. Award-Winning B&N, NYT & SLJ Picture Books
+  // 4. All-Time Children's Classics, Kirkus Best of the Century, NYT & SLJ Lists
   for (const item of streams.awardItems) {
-    upsertCandidate(item, 34, item.matchReason || 'Award-Winning Pick');
+    upsertCandidate(item, 33, item.matchReason || 'Award-Winning Classic');
   }
 
-  // 5. Most Checked-Out & Top-Rated San Mateo Library Kids Books (Real Family Borrowing Volume)
+  // 5. All-Time Most Checked-Out & Top-Rated San Mateo Library Kids Books
   for (const item of [...streams.popularShelf, ...streams.funnyShelf]) {
     if ((item.ratingCount || 0) < 4) continue;
     const bayesian = (item.rating || 4.1) * Math.log10((item.ratingCount || 1) + 2) * 7.5;
@@ -1322,12 +1462,9 @@ export async function getPickedForChild({
     );
   }
 
-  // Finalize scores with shelf availability, Open Library global popularity, and author variety
   const scoredList = [];
   for (const [norm, entry] of candidates.entries()) {
     const b = entry.book;
-    // Keep books that are either on shelf at Main or available across Peninsula libraries
-    // (or all catalog hits when mainOnly is false)
     if (mainOnly && !b.onShelfAtMain && b.status !== 'AVAILABLE') continue;
 
     let totalScore = entry.score;
@@ -1367,8 +1504,6 @@ export async function getPickedForChild({
     });
   }
 
-  // Tiered sort: when mainOnly is checked, all `onShelfAtMain` books rank in Tier 1 ( often 80–130+ books! ),
-  // followed seamlessly by `Ships free to Main` (`AVAILABLE`) in Tier 2 so paging NEVER starves or loops early!
   scoredList.sort((a, b) => {
     if (mainOnly && a.onShelfAtMain !== b.onShelfAtMain) {
       return a.onShelfAtMain ? -1 : 1;
@@ -1376,28 +1511,22 @@ export async function getPickedForChild({
     return b._score - a._score;
   });
 
-  // Sliding-Window Diversity Builder across the full 150–220+ book deck:
-  // - Every 6-book page has 6 distinct authors and 6 distinct series stems!
-  // - Prolific beloved authors (e.g. Mo Willems, Ryan T. Higgins, Dav Pilkey) can appear up to 3 times across
-  //   the entire deck, spaced at least 8 slots apart so you discover ALL their major series over time!
-  // - At most 1 book per 6-book window comes from an already-read author/series (`_isFamiliar`), ensuring
-  //   83%+ brand-new series & bestsellers on every single screen!
+  // Sliding-Window Diversity Builder across up to 360 distinct classics, bestsellers & series (60 pages of 6 books!)
   const remaining = [...scoredList];
-  const diverseDeck = [];
+  const rawDiverseDeck = [];
   const totalAuthorUses = new Map();
   const totalStemUses = new Map();
   const lastAuthorPos = new Map();
   const lastStemPos = new Map();
 
-  while (remaining.length > 0 && diverseDeck.length < 240) {
-    const slot = diverseDeck.length;
+  while (remaining.length > 0 && rawDiverseDeck.length < 360) {
+    const slot = rawDiverseDeck.length;
     const windowStart = Math.max(0, slot - 5);
-    const familiarInWindow = diverseDeck.slice(windowStart).filter((x) => x._isFamiliar).length;
+    const familiarInWindow = rawDiverseDeck.slice(windowStart).filter((x) => x._isFamiliar).length;
 
     let chosenIdx = -1;
     for (let i = 0; i < remaining.length; i += 1) {
       const cand = remaining[i];
-      // Don't cross from Tier 1 (onShelfAtMain) into Tier 2 prematurely while Tier 1 still has valid choices
       if (
         mainOnly &&
         !cand.onShelfAtMain &&
@@ -1424,7 +1553,6 @@ export async function getPickedForChild({
     }
 
     if (chosenIdx === -1) {
-      // Relax window constraint if needed for tail items while still capping total author/stem repeats
       chosenIdx = remaining.findIndex(
         (c) => (totalAuthorUses.get(c._authorKey) || 0) < 3 && (totalStemUses.get(c._stemKey) || 0) < 2
       );
@@ -1440,14 +1568,14 @@ export async function getPickedForChild({
       totalStemUses.set(picked._stemKey, (totalStemUses.get(picked._stemKey) || 0) + 1);
       lastStemPos.set(picked._stemKey, slot);
     }
-    const { _authorKey, _stemKey, _isFamiliar, ...cleanBook } = picked;
-    diverseDeck.push(cleanBook);
+    rawDiverseDeck.push(picked);
   }
+
+  const diverseDeck = rawDiverseDeck.map(({ _authorKey, _stemKey, _isFamiliar, ...cleanBook }) => cleanBook);
 
   const PAGE_SIZE = 6;
   const onShelfCount = diverseDeck.filter((b) => b.onShelfAtMain).length;
 
-  // If client supplied session-seen exclusions (`excludeNorms`), serve the top unseen books directly!
   let activePool = diverseDeck;
   let start = Math.max(0, Number(offset) || 0) * PAGE_SIZE;
   let wrappedAround = false;
@@ -1475,7 +1603,7 @@ export async function getPickedForChild({
   const shownStart = Math.max(1, shownEnd - sixPicks.length + 1);
 
   return {
-    source: 'smpl_hybrid_v3',
+    source: 'smpl_hybrid_v4',
     childName,
     mainOnly,
     wrappedAround,

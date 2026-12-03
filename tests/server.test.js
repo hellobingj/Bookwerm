@@ -536,8 +536,21 @@ test('V2.3 Discover Engine: 100+ non-repeating Picked for Liam pool, permanent â
     const indexHtml = await (await fetch(`${srv.baseUrl}/`)).text();
     assert.equal(indexHtml.includes('id="reserve-card-select"'), false);
 
-    // 2. Kids Canon & dynamic Child Taste Profile sanity checks
-    assert.ok(KIDS_DECADE_CANON.length >= 100);
+    // 2. Kids Canon (All-Time Classics + Multi-Decade NYT/Amazon/B&N) & Taste Profile sanity checks
+    assert.ok(KIDS_DECADE_CANON.length >= 200, `Expected >= 200 canon books, got ${KIDS_DECADE_CANON.length}`);
+    const canonNorms = KIDS_DECADE_CANON.map((c) => normalizeBookTitle(c.title));
+    assert.equal(new Set(canonNorms).size, canonNorms.length, 'KIDS_DECADE_CANON must not contain duplicate titles');
+    assert.ok(canonNorms.includes('the little prince'));
+    assert.ok(canonNorms.includes('corduroy'));
+    assert.ok(canonNorms.includes('mike mulligan and his steam shovel'));
+    assert.ok(canonNorms.includes('if you give a mouse a cookie'));
+
+    const dashFeeds = (await (await fetch(`${srv.baseUrl}/api/dashboard`)).json()).awardFeeds.map((f) => f.id);
+    assert.ok(dashFeeds.includes('timeless_classics'));
+    assert.ok(dashFeeds.includes('amazon_best'));
+    assert.ok(dashFeeds.includes('nyt_best'));
+    assert.ok(dashFeeds.includes('bn_best'));
+
     const { weights } = buildChildTasteProfile([
       { title: 'Dragons Love Tacos', status: 'loved' },
       { title: 'Dog Man', status: 'liked' },
